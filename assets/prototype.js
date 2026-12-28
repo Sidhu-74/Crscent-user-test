@@ -49,15 +49,22 @@
     let saved = null;
     const id = store.get(ACTIVE);
     if (id) {
-      try { saved = await api(`/api/sessions/${id}/progress`); if (saved.status === 'completed') saved = null; } catch (e) { if (e.status === 404) store.set(ACTIVE, null); }
+      try {
+        saved = await api(`/api/sessions/${id}/progress`);
+        if (saved.status === 'completed' || !saved.test_order.includes(VARIANT)) saved = null;
+      } catch (e) { if (e.status === 404) store.set(ACTIVE, null); }
     }
-    const first = study.suggested_first;
-    screen(`${studyTop(true)}
+    const typeLabel = VARIANT === 'subject' ? 'Type 1 — Subject-first' : 'Type 2 — Level-first';
+    const typeIntro = VARIANT === 'subject'
+      ? 'Start by choosing a subject area, narrow down the programmes, open the one you want, and click Apply now to complete your journey.'
+      : 'Start by choosing a degree level (UG, PG, or Ph.D.), narrow down the programmes, open the one you want, and click Apply now to complete your journey.';
+    screen(`${studyTop()}
       <main class="wrap study">
         <div class="stack">
-          <h1>Finding a programme: a usability study</h1>
-          <p class="lead">You will use two versions of a university website and try four short tasks in each. We are testing the website, not you.</p>
-          <p>It usually helps to say what you are thinking as you go. You can stop at any time.</p>
+          <p class="step">${typeLabel}</p>
+          <h1>Finding a programme: a short usability test</h1>
+          <p class="lead">${typeIntro}</p>
+          <p>This takes about 1–2 minutes. We are testing the website design, not you — feel free to think aloud as you explore. Once you click <strong>Apply now</strong>, your journey is 100% completed.</p>
           ${message ? `<p role="status"><strong>${esc(message)}</strong></p>` : ''}
           ${saved ? `<section class="resume" aria-labelledby="resume-h"><h2 id="resume-h">Unfinished session</h2>
             <p>${esc(saved.participant_name)} has a session that was not finished. Everything recorded so far is saved.</p>
@@ -67,9 +74,6 @@
           <h2>Register a participant</h2>
           <div class="field"><label for="name">Participant name</label><input type="text" id="name" maxlength="80" autocomplete="off" required aria-describedby="name-e"><p class="error" id="name-e" hidden></p></div>
           <div class="field"><label for="pid">Participant ID <span class="hint">(optional)</span></label><input type="text" id="pid" maxlength="40" autocomplete="off"></div>
-          <fieldset class="field"><legend>Test order</legend>
-            ${['subject', 'level'].map((v) => `<label class="choice"><input type="radio" name="first" value="${v}" ${v === first ? 'checked' : ''}><span>${FLOWS[v].label}, then ${FLOWS[v === 'subject' ? 'level' : 'subject'].label.toLowerCase()}${v === first ? '<small>Preselected to keep the two orders balanced</small>' : ''}</span></label>`).join('')}
-          </fieldset>
           <div class="consent"><h3>What is recorded</h3>
             <p>This prototype records your interactions, selections, navigation paths and task completion, with your name, for internal UX research.</p>
             <ul><li>It includes where you click, how long you hover over the main choices, and your mouse movement for heatmap and replay review.</li><li>It does not record what you type, your clipboard, or anything outside this page.</li><li>You can ask the researcher to delete your session.</li></ul>
@@ -78,7 +82,7 @@
           <p class="error" id="form-e" role="alert" hidden></p>
           <div class="row"><button class="btn primary" type="submit">Start test</button><button class="btn" type="button" data-act="cancel">Cancel</button></div>
         </form>
-      </main>`, 'Register');
+      </main>`, `${typeLabel} – Register`);
 
     const form = $('form');
     const requestId = Tracker.uid(); // the same form can only ever create one session
@@ -98,7 +102,7 @@
       if (!consent.checked) return consent.focus();
       submit.disabled = true;
       try {
-        const s = await api('/api/sessions', { method: 'POST', body: { request_id: requestId, participant_name: name.value, participant_id: $('#pid').value, first: form.elements.first.value, consent: true } });
+        const s = await api('/api/sessions', { method: 'POST', body: { request_id: requestId, participant_name: name.value, participant_id: $('#pid').value, first: VARIANT, single: true, consent: true } });
         store.set(ACTIVE, s.session_id);
         await begin(s, false);
       } catch (e) {
@@ -249,9 +253,26 @@
       `<div><button class="btn primary" data-act="next">Continue to the other version</button></div>`, [VARIANT]);
     $('[data-act=next]').onclick = () => goTo(OTHER, session.session_id);
   }
-  function thanks() {
+  function thanks(appliedInfo = null) {
     store.set(ACTIVE, null);
-    summary('<h1>Thank you. Your testing session has been recorded.</h1><p>You can close this page or hand the device back to the researcher.</p>', `<div><a class="btn" href="${FLOW.page}">Register another participant</a></div>`, [session.test_order[1]]);
+    if (appliedInfo) {
+      const { prog, ref } = appliedInfo;
+      screen(`${studyTop()}<main class="narrow">
+        <div class="done-card">
+          <div class="ok-badge" aria-hidden="true">✓</div>
+          <p class="step">Journey 100% completed</p>
+          <h1>Application submitted</h1>
+          <p class="lead">Your application for <strong>${esc(prog.official_name)}</strong> has been submitted successfully.</p>
+          <p class="modal-ref">Confirmation ID: <code>${esc(ref)}</code></p>
+          <div class="jbar-wrap" aria-label="Journey completion: 100%"><div class="jbar"><span style="width:100%"></span></div><strong>100%</strong></div>
+          <p class="hint">This is a usability study prototype — no real university application was sent. Your session and mouse replay have been saved to the results dashboard.</p>
+          <div class="row"><a class="btn primary" href="${FLOW.page}">Start a new session</a></div>
+        </div>
+      </main>`, 'Application submitted – 100% completed');
+      return;
+    }
+    const lastV = session.test_order[session.test_order.length - 1] || VARIANT;
+    summary('<h1>Thank you. Your testing session has been recorded.</h1><p>You can close this page or hand the device back to the researcher.</p>', `<div><a class="btn" href="${FLOW.page}">Register another participant</a></div>`, [lastV]);
   }
   function summary(top, bottom, variants) {
     const recs = variants.flatMap((v) => Object.values(session.variants[v].tasks));
@@ -399,10 +420,20 @@
         const prog = byId(view.programme);
         const ref = applied.get(view.programme) || `APP-${Tracker.uid().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
         applied.set(view.programme, ref);
-        track('cta_clicked', { value, submitted: true, ref, programme_id: view.programme, label: prog.official_name });
-        draw(false);
-        showAppliedModal(prog, ref);
-        flush();
+        track('cta_clicked', { value, submitted: true, journey_pct: 100, ref, programme_id: view.programme, label: prog.official_name });
+        if (run) {
+          flushGrid();
+          flushPath();
+          endHover();
+          track('task_finished', { how: 'applied', destination: destination() });
+          track('task_outcome', { outcome: 'success', independent: 'yes', note: `Applied for ${prog.official_name} (${ref})` });
+          session.variants[VARIANT].tasks[run.task.id].status = 'done';
+          run = null; view = null;
+        }
+        Tracker.setContext({ variant: VARIANT, task: null, attempt: null });
+        track('variant_completed', { how: 'applied', journey_pct: 100, programme_id: prog.programme_id });
+        app.innerHTML = '<p class="loading" role="status">Submitting application…</p>';
+        flush().finally(() => thanks({ prog, ref }));
       } else {
         track('cta_clicked', { value, programme_id: view.programme, label: byId(view.programme).official_name });
         toast('This is a research prototype. No enquiry has been sent.');

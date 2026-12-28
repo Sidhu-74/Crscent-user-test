@@ -11,6 +11,26 @@
   let data = null; let notesLoaded = false;
 
   const pct = (x) => (x === null ? '–' : `${Math.round(x * 100)}%`);
+  function journeyPct(s, v) {
+    const evs = s.events.filter((e) => e.variant === v);
+    if (s.variants[v]?.status === 'completed' || evs.some((e) => e.type === 'cta_clicked' && e.data?.value === 'apply')) return 100;
+    if (evs.some((e) => e.type === 'programme_selected' || e.type === 'section_opened')) return 80;
+    if (evs.some((e) => e.type === 'results_viewed' || e.type === 'filter_changed')) return 60;
+    if (evs.some((e) => e.type === 'category_selected')) return 40;
+    if (evs.some((e) => e.type === 'variant_started' || e.type === 'task_started') || s.variants[v]?.started_at) return 20;
+    return 0;
+  }
+  function sessionJourneyPct(s) {
+    const vs = s.test_order.length ? s.test_order : VS;
+    return Math.round(vs.reduce((sum, v) => sum + journeyPct(s, v), 0) / vs.length);
+  }
+  const pdfBtn = $('#dl-pdf');
+  if (pdfBtn) pdfBtn.onclick = () => {
+    const prev = document.title;
+    document.title = `crescent-usability-results-${new Date().toISOString().slice(0, 10)}`;
+    window.print();
+    setTimeout(() => { document.title = prev; }, 500);
+  };
   const dur = (ms) => { if (ms === null || ms === undefined) return '–'; const s = ms / 1000; return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`; };
   const num = (x) => (x === null || x === undefined ? '–' : (Math.round(x * 10) / 10).toFixed(1));
   const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -63,14 +83,16 @@
   /* ---------- A. summary ---------- */
   function renderSummary() {
     const s = data.summary;
+    const avgJourney = data.sessions.length ? Math.round(data.sessions.reduce((sum, x) => sum + sessionJourneyPct(x), 0) / data.sessions.length) : null;
+    const fullCount = data.sessions.filter((x) => sessionJourneyPct(x) === 100).length;
     const f = (dt, dd, small = '') => `<div><dt>${dt}</dt><dd>${dd}${small ? `<small>${small}</small>` : ''}</dd></div>`;
     $('#summary').innerHTML = `<h2>Study summary</h2><dl class="figures">
       ${f('Participants', s.participants, `${s.sessions} session${s.sessions === 1 ? '' : 's'}`)}
-      ${f('Completed sessions', s.completed, 'both prototypes finished')}
+      ${f('Completed sessions', s.completed, `${fullCount} reached 100% journey`)}
       ${f('Incomplete sessions', s.incomplete, 'kept and shown separately')}
-      ${f('Tasks attempted', s.attempted, 'both prototypes')}
+      ${f('Journey completion', avgJourney === null ? '–' : `${avgJourney}%`, '100% when Apply now is clicked')}
       ${f('Task completion', pct(s.completion.value), `${s.completion.count} of ${s.completion.n} marked tasks`)}</dl>
-      <p class="notice">These are internal test sessions. They show how these participants used the prototypes and do not represent all prospective students.${s.sessions ? ` Order balance: ${s.orders.subject} started subject-first, ${s.orders.level} started level-first.` : ''}${s.unmarked ? ` <strong>${s.unmarked} finished task${s.unmarked === 1 ? ' has' : 's have'} no outcome yet</strong> and ${s.unmarked === 1 ? 'is' : 'are'} left out of completion rates. Mark ${s.unmarked === 1 ? 'it' : 'them'} under Participants.` : ''}</p>`;
+      <p class="notice">These are internal test sessions. They show how these participants used the prototypes and do not represent all prospective students.${s.sessions ? ` Breakdown: ${s.orders.subject} Type 1 (subject-first), ${s.orders.level} Type 2 (level-first).` : ''}${s.unmarked ? ` <strong>${s.unmarked} finished task${s.unmarked === 1 ? ' has' : 's have'} no outcome yet</strong> and ${s.unmarked === 1 ? 'is' : 'are'} left out of completion rates. Mark ${s.unmarked === 1 ? 'it' : 'them'} under Participants.` : ''}</p>`;
   }
 
   /* ---------- B. comparison ---------- */
@@ -157,14 +179,16 @@
     const status = s.status === 'completed' ? 'Completed' : s.left_at ? 'Stopped early' : 'Incomplete';
     const next = s.test_order.find((v) => s.variants[v].status !== 'completed');
     const apps = appliedList(s);
+    const jPct = sessionJourneyPct(s);
     const appsHtml = apps.length
       ? apps.map((a) => `<span class="badge-ok">✓ ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''} · ${V[a.variant]}</span>`).join('')
       : '<span class="hint">None</span>';
     $('#people').innerHTML = `<h2>Participants</h2>
-      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.participant_id ? ` (${esc(x.participant_id)})` : ''}, ${when(x.created_at)}${appliedList(x).length ? ', applied' : ''}${x.status === 'completed' ? '' : ', incomplete'}</option>`).join('')}</select></div>
+      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => { const p = sessionJourneyPct(x); return `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.participant_id ? ` (${esc(x.participant_id)})` : ''}, ${when(x.created_at)} — ${p}%${p === 100 ? ' completed' : ''}</option>`; }).join('')}</select></div>
         ${next ? `<a class="btn" target="_blank" rel="noopener" href="${PAGE[next]}?session=${encodeURIComponent(s.session_id)}">Resume this session</a>` : ''}<button class="btn danger" id="del-one">Delete this session</button><span id="one-status" role="status"></span></div>
-      <dl class="facts"><div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div><div><dt>Status</dt><dd>${status}</dd></div><div><dt>Test order</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div><div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
-        ${VS.map((v) => `<div><dt>Confidence, ${V[v].toLowerCase()}</dt><dd>${s.variants[v].confidence ? `${s.variants[v].confidence} of 5` : 'Not rated'}</dd></div>`).join('')}
+      <dl class="facts"><div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div><div><dt>Status</dt><dd>${status}</dd></div><div><dt>Prototype</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div><div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
+        <div><dt>Journey completed</dt><dd><div class="jpct"><span class="jbar"><i style="width:${jPct}%"></i></span><strong class="${jPct === 100 ? 'pct-done' : ''}">${jPct}%</strong></div></dd></div>
+        ${s.test_order.map((v) => `<div><dt>Confidence, ${V[v].toLowerCase()}</dt><dd>${s.variants[v].confidence ? `${s.variants[v].confidence} of 5` : 'Not rated'}</dd></div>`).join('')}
         <div><dt>Applications submitted</dt><dd>${appsHtml}</dd></div></dl>
       ${s.test_order.map((v) => person(s, v)).join('')}
       <section class="replay" id="person-replay"></section>
@@ -196,7 +220,8 @@
         <td>${mark}<span class="kind">System check: ${i.target_reached ? 'expected destination reached' : 'expected destination not detected'}</span></td><td>${dur(o.duration_ms)}<span class="kind">first choice ${dur(o.time_to_first_selection_ms)}</span></td>
         <td>${i.backtracks}</td><td>${o.clicks}<span class="kind">${i.unnecessary_clicks === null ? '' : `${i.unnecessary_clicks} unnecessary`}</span></td><td class="path">${path.length ? path.join(' → ') : 'No selections'}</td></tr>`;
     }).join('');
-    return `<div class="person"><h3 style="margin-top:20px">${key(v)}</h3><div class="scroll"><table><thead><tr><th scope="col">Task</th><th scope="col">Outcome</th><th scope="col">Time</th><th scope="col">Backtracks</th><th scope="col">Clicks</th><th scope="col">Navigation and selections</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+    const jp = journeyPct(s, v);
+    return `<div class="person"><h3 style="margin-top:20px">${key(v)} <span class="badge-pct ${jp === 100 ? 'done' : ''}">Journey ${jp}%${jp === 100 ? ' completed' : ''}</span></h3><div class="scroll"><table><thead><tr><th scope="col">Task</th><th scope="col">Outcome</th><th scope="col">Time</th><th scope="col">Backtracks</th><th scope="col">Clicks</th><th scope="col">Navigation and selections</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   }
   // Clicks that caused a selection are already listed as that selection.
   const readable = (e) => e.type !== 'pointer_grid' && e.type !== 'pointer_path' && (e.type !== 'click' || e.data.miss);

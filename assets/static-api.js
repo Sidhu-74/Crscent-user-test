@@ -72,12 +72,13 @@
     if (existing) return { session: existing, created: false };
     const now = new Date();
     const day = now.toISOString().slice(0, 10).replace(/-/g, '');
+    const single = body.single === true;
     const session = {
       session_id: `CU-${day}-${uid(6)}`,
       request_id: request,
       participant_name: name,
       participant_id: text(body.participant_id, 40) || null,
-      test_order: body.first === 'subject' ? ['subject', 'level'] : ['level', 'subject'],
+      test_order: single ? [body.first] : (body.first === 'subject' ? ['subject', 'level'] : ['level', 'subject']),
       consent: { given: true, at: now.toISOString() },
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
@@ -131,12 +132,14 @@
         if (v.confidence === null && Number.isInteger(c) && c >= 1 && c <= 5) v.confidence = c;
         break;
       }
-      case 'variant_completed':
-        if (v.status !== 'completed' && study.tasks.every((x) => v.tasks[x.id]?.status === 'done')) {
+      case 'variant_completed': {
+        const done = e.data?.how === 'applied' || study.tasks.every((x) => v.tasks[x.id]?.status === 'done');
+        if (v.status !== 'completed' && done) {
           v.status = 'completed'; v.completed_at = e.ts;
-          if (VARIANTS.every((x) => s.variants[x].status === 'completed')) { s.status = 'completed'; s.completed_at = e.ts; }
+          if (s.test_order.every((x) => s.variants[x].status === 'completed')) { s.status = 'completed'; s.completed_at = e.ts; }
         }
         break;
+      }
       default:
     }
   }

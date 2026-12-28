@@ -102,6 +102,12 @@
 .modal h2 { font-size: 1.625rem; color: var(--navy); }
 .modal-ref { background: var(--sunken); padding: 8px 14px; border-radius: 3px; font-weight: 600; }
 .modal-ref code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .04em; }
+.done-card { background: #fff; border: 1px solid var(--line-strong); border-top: 4px solid #2e7d4f; border-radius: 6px; padding: 40px 32px; display: grid; gap: 16px; justify-items: center; text-align: center; box-shadow: 0 12px 32px rgba(15, 25, 51, .08); }
+.done-card h1 { color: var(--navy); }
+.jbar-wrap { width: min(360px, 100%); display: flex; align-items: center; gap: 12px; }
+.jbar { flex: 1; height: 12px; background: var(--sunken); border-radius: 99px; overflow: hidden; border: 1px solid var(--line); }
+.jbar span { display: block; height: 100%; background: #2e7d4f; border-radius: 99px; }
+.jbar-wrap strong { font-variant-numeric: tabular-nums; color: #165934; }
 
 @media (min-width: 900px) {
   .study { grid-template-columns: 5fr 6fr; }
