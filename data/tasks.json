@@ -1,0 +1,76 @@
+{
+  "note": "Shared by both prototypes. Only id, text and start_programme are ever sent to the participant's browser. The success criteria stay on the server.",
+  "tasks": [
+    {
+      "id": "t1",
+      "short": "Computer Science, undergraduate",
+      "text": "You have completed Class 12 and want to study Computer Science. Find a suitable undergraduate programme.",
+      "target": {
+        "type": "programme",
+        "programme_ids": [
+          "ug-b-tech-computer-science-and-engineering",
+          "ug-b-tech-computer-science-and-engineering-artificial-intelligence-and-machine-learning",
+          "ug-b-tech-computer-science-and-engineering-cyber-security",
+          "ug-b-tech-computer-science-and-engineering-internet-of-things",
+          "ug-b-sc-computer-science",
+          "ug-bca"
+        ]
+      },
+      "min_clicks": { "subject": 2, "level": 2 },
+      "free_filters": { "subject": 1, "level": 1 },
+      "ignore_as_friction": ["section"],
+      "discovery": true
+    },
+    {
+      "id": "t2",
+      "short": "Management, postgraduate",
+      "text": "You want to pursue a postgraduate qualification in Management. Find a relevant programme.",
+      "target": {
+        "type": "programme",
+        "programme_ids": [
+          "pg-mba-business-administration",
+          "pg-mba-iev-innovation-entrepreneurship-and-venture-development",
+          "pg-mba-real-estate-management"
+        ]
+      },
+      "min_clicks": { "subject": 2, "level": 2 },
+      "free_filters": { "subject": 1, "level": 1 },
+      "ignore_as_friction": ["section"],
+      "discovery": true
+    },
+    {
+      "id": "t3",
+      "short": "Law, degree undecided",
+      "text": "You are interested in Law but are unsure which degree to choose. Find the available relevant programmes.",
+      "target": { "type": "results_for_subject", "subject": "law" },
+      "min_clicks": { "subject": 1, "level": 2 },
+      "free_filters": { "subject": 1, "level": 0 },
+      "ignore_as_friction": ["section", "programme", "back_from_detail"],
+      "discovery": true
+    },
+    {
+      "id": "t4",
+      "short": "Locate eligibility",
+      "text": "You have found a programme. Locate its eligibility information.",
+      "start_programme": "ug-b-tech-civil-engineering",
+      "target": { "type": "section", "section": "eligibility" },
+      "min_clicks": { "subject": 1, "level": 1 },
+      "free_filters": { "subject": 0, "level": 0 },
+      "ignore_as_friction": [],
+      "discovery": false
+    }
+  ],
+  "analysis": {
+    "min_completed_sessions": 8,
+    "min_completed_per_order": 3,
+    "leads_needed": 3,
+    "inactive_after_minutes": 30,
+    "margins": {
+      "completion_rate": 0.1,
+      "friction_per_task": 0.5,
+      "discovery_time_ratio": 0.15,
+      "confidence": 0.5
+    },
+    "min_share_same_direction": 0.6
+  }
+}

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Results – Programme discovery study</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="assets/results.css">
+</head>
+<body>
+<main id="gate" class="gate" hidden>
+  <h1>Study results</h1>
+  <p>This page is for researchers only. Please do not open it in front of participants.</p>
+  <form novalidate>
+    <div class="field"><label for="pass">Researcher passcode</label><input type="password" id="pass" autocomplete="off" aria-describedby="pass-e"></div>
+    <p class="error" id="pass-e" role="alert" hidden></p>
+    <button class="btn primary" type="submit">Open results</button>
+  </form>
+</main>
+<div id="dash" hidden>
+  <header class="top"><div class="page">
+    <div><h1>Programme discovery study</h1><p class="hint">Subject-first compared with level-first. <span id="updated"></span></p></div>
+    <div class="row"><a class="btn" href="/api/export.csv">Tasks CSV</a><a class="btn" href="/api/export-events.csv">Events CSV</a><a class="btn" href="/api/export.json">JSON</a><button class="btn" id="logout">Lock</button></div>
+  </div></header>
+  <nav class="jump" aria-label="Sections"><div class="page"><a href="#summary">Summary</a><a href="#compare">Comparison</a><a href="#tasks">Tasks</a><a href="#people">Participants</a><a href="#map">Interaction map</a><a href="#conclusion">Conclusion</a><a href="#data">Manage data</a></div></nav>
+  <p class="offline" id="offline" role="status" hidden>The server is not responding. The figures below may be out of date.</p>
+  <main class="page">
+    <section id="summary"></section>
+    <section id="empty" hidden></section>
+    <div id="filled" hidden>
+      <section id="compare"></section>
+      <section id="tasks"></section>
+      <section id="people"></section>
+      <section id="map"></section>
+      <section id="conclusion"></section>
+    </div>
+    <section id="notes">
+      <h2>Researcher’s observations and conclusions</h2>
+      <p class="hint">Written by you, saved with the study and included in the JSON export.</p>
+      <form class="notes">
+        <div class="field"><label for="n-obs">Qualitative observations</label><textarea id="n-obs" rows="7" maxlength="20000"></textarea></div>
+        <div class="field"><label for="n-con">Final conclusions</label><textarea id="n-con" rows="7" maxlength="20000"></textarea></div>
+        <div class="row"><button class="btn primary" type="submit">Save notes</button><span id="n-status" role="status" class="hint"></span></div>
+      </form>
+    </section>
+    <section id="data">
+      <h2>Manage data</h2>
+      <p>Clearing removes every session, every event and your notes. It cannot be undone, so export the JSON first.</p>
+      <form class="clear row"><div class="field"><label for="del">Type DELETE to confirm</label><input type="text" id="del" autocomplete="off"></div><button class="btn danger" type="submit" disabled>Clear all test data</button><span id="del-status" role="status"></span></form>
+    </section>
+  </main>
+</div>
+<noscript><p>This page needs JavaScript.</p></noscript>
+<script src="assets/results.js"></script>
+</body>
+</html>

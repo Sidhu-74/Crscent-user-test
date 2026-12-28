@@ -1,0 +1,10 @@
+# Recorded participant data (contains names)
+data/sessions.json
+data/sessions.json.tmp
+data/sessions.unreadable-*.json
+
+# Dependencies and OS files
+node_modules/
+.DS_Store
+Thumbs.db
+.env
