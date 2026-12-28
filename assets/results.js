@@ -190,16 +190,18 @@
       btn.onclick = () => { ui.filter = f; renderList(); };
     });
 
-    if (!shown.length) {
+      if (!shown.length) {
       $('#participant-list').innerHTML = `<div class="empty"><p class="hint">No ${V[ui.filter]} participants yet.</p></div>`;
     } else {
       $('#participant-list').innerHTML = shown.map((s) => {
         const v = primaryVariant(s);
         const drop = dropoffInfo(s, v);
+        const apps = submittedList(s);
+        const latestApp = apps.length ? apps[apps.length - 1] : null;
         return `<button type="button" class="pcard" data-open="${esc(s.session_id)}">
           <div class="pcard-name"><strong>${esc(s.participant_name)}</strong><small>${when(s.created_at)}</small></div>
           <div><span class="type-tag ${v}">${V_SHORT[v]} · ${v === 'subject' ? 'Subject' : 'Level'}</span></div>
-          <div class="pcard-course"><small>Desired course</small>${s.desired_course ? esc(s.desired_course) : '–'}</div>
+          <div class="pcard-course"><small>${latestApp ? `${latestApp.kind} submitted` : 'Desired course'}</small>${latestApp ? esc(latestApp.label) : (s.desired_course ? esc(s.desired_course) : '–')}</div>
           <div class="pcard-pct"><div class="jpct"><span class="jbar"><i class="${drop.pct === 100 ? 'done' : ''}" style="width:${drop.pct}%"></i></span><strong class="${drop.pct === 100 ? 'pct-done' : ''}">${drop.pct}%</strong></div><span class="pct-sub">${drop.done ? esc(drop.type) : `Stopped: ${esc(drop.step)}`}</span></div>
           <span class="pcard-go">View details →</span>
         </button>`;
@@ -209,7 +211,32 @@
       });
     }
 
+    renderLatestApps(shown);
     renderFunnel(shown);
+  }
+
+  function renderLatestApps(sessions) {
+    const box = $('#latest-apps');
+    if (!box) return;
+    const items = [];
+    for (const s of sessions) {
+      const v = primaryVariant(s);
+      for (const a of submittedList(s)) {
+        items.push({ sid: s.session_id, name: s.participant_name, variant: v, ...a });
+      }
+    }
+    items.sort((a, b) => b.ts.localeCompare(a.ts));
+    if (!items.length) { box.innerHTML = ''; return; }
+    const top = items.slice(0, 8);
+    box.innerHTML = `<div class="latest-apps"><h3>Latest applications &amp; enquiries</h3>
+      <div class="app-cards">${top.map((a) => `<button type="button" class="app-card" data-open-app="${esc(a.sid)}">
+        <span class="badge-ok">✓ ${esc(a.kind)}</span>
+        <strong>${esc(a.label)}</strong>
+        <small>${esc(a.name)} · ${V_SHORT[a.variant]}${a.ref ? ` · ${esc(a.ref)}` : ''} · ${when(a.ts)}</small>
+      </button>`).join('')}</div></div>`;
+    box.querySelectorAll('[data-open-app]').forEach((b) => {
+      b.onclick = () => { ui.person = b.dataset.openApp; ui.rMode = 'video'; render(); window.scrollTo(0, 0); };
+    });
   }
 
   function renderFunnel(sessions) {
@@ -648,6 +675,21 @@
   $('.clear').onsubmit = async (ev) => {
     ev.preventDefault();
     try { const r = await api('/api/results/clear', 'POST', { confirm: $('#del').value }); $('#del').value = ''; $('.clear button').disabled = true; ui.person = null; await load(); $('#del-status').textContent = `${r.removed} session${r.removed === 1 ? '' : 's'} deleted.`; } catch (e) { $('#del-status').textContent = e.message; }
+  };
+
+  const imp = $('#import-json');
+  if (imp) imp.onchange = async () => {
+    const st = $('#import-status');
+    const file = imp.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const sessions = Array.isArray(parsed) ? parsed : (parsed.sessions || []);
+      const r = await api('/api/results/import', 'POST', { sessions });
+      st.textContent = `Imported ${r.added} new session${r.added === 1 ? '' : 's'} (${r.total} total).`;
+      await load();
+    } catch (e) { st.textContent = `Import failed: ${e.message}`; }
+    imp.value = '';
   };
 
   load().catch(() => { $('#offline').hidden = false; });

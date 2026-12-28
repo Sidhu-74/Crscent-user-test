@@ -309,6 +309,16 @@
         saveDb(db);
         return jsonRes(200, db.notes);
       }
+      if (key === 'POST /api/results/import') {
+        const list = Array.isArray(body.sessions) ? body.sessions : [];
+        let added = 0;
+        for (const s of list) {
+          if (!s || typeof s !== 'object' || !s.session_id || !Array.isArray(s.events)) continue;
+          if (!db.sessions.some((x) => x.session_id === s.session_id)) { db.sessions.push(s); added++; }
+        }
+        if (added) saveDb(db);
+        return jsonRes(200, { added, total: db.sessions.length });
+      }
       if (key === 'POST /api/results/clear') {
         if (body.confirm !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm.');
         const removed = db.sessions.length;

@@ -24,6 +24,7 @@
   <main class="page">
     <section id="list-view">
       <div id="summary"></div>
+      <div id="latest-apps"></div>
       <div id="empty" hidden></div>
       <div id="list-wrap" hidden>
         <div class="list-head">
@@ -45,6 +46,8 @@
             <div class="row">
               <a class="btn" href="/api/export-events.csv">Events CSV</a>
               <a class="btn" href="/api/export.json">Full JSON</a>
+              <label class="btn" style="cursor:pointer">Import JSON<input type="file" id="import-json" accept="application/json,.json" hidden></label>
+              <span id="import-status" class="hint" role="status"></span>
             </div>
             <p class="hint" style="margin-top:16px">Clearing removes every participant session and cannot be undone. Download the ZIP first.</p>
             <form class="clear row"><div class="field"><label for="del">Type DELETE to confirm</label><input type="text" id="del" autocomplete="off"></div><button class="btn danger" type="submit" disabled>Clear all test data</button><span id="del-status" role="status"></span></form>
