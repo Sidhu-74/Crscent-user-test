@@ -6,7 +6,8 @@
   const PAGE = { subject: 'subject-first.html', level: 'level-first.html' };
   const OUT = { success: 'Completed', difficulty: 'Completed with difficulty', fail: 'Not completed' };
   const VS = ['subject', 'level'];
-  const ui = { scope: 'all', person: null, screen: 'start', device: null, layer: 'clicks' };
+  const ui = { scope: 'all', person: null, screen: 'start', device: null, layer: 'clicks', rVariant: null, rTask: 'all', rMode: 'video', rScreen: 'start' };
+  let replayStop = () => {};
   let data = null; let notesLoaded = false;
 
   const pct = (x) => (x === null ? '–' : `${Math.round(x * 100)}%`);
@@ -39,8 +40,8 @@
     try {
       const { revision } = await api('/api/results/revision');
       $('#offline').hidden = true;
-      // Wait while the researcher is choosing something, so a refresh does not reset it.
-      if ((force || revision !== data.revision) && !document.activeElement?.closest('.mark, select')) await load();
+      // Wait while the researcher is choosing something or watching a replay, so a refresh does not reset it.
+      if ((force || revision !== data.revision) && !document.activeElement?.closest('.mark, select, .replay')) await load();
     } catch (e) { if (!e.status) $('#offline').hidden = false; }
   }
   setInterval(() => checkUpdate(), 2000);
@@ -123,7 +124,9 @@
       case 'programme_selected': return `Opened ${d.label}`;
       case 'results_viewed': return `Saw a list of ${d.count} programme${d.count === 1 ? '' : 's'}`;
       case 'section_opened': return `Opened the ${d.section} section`;
-      case 'cta_clicked': return d.value === 'apply' ? 'Clicked Apply now' : 'Clicked Make an enquiry';
+      case 'cta_clicked': return d.value === 'apply'
+        ? `Application submitted (Apply now)${d.label ? ` — ${d.label}` : ''}${d.ref ? ` [${d.ref}]` : ''}`
+        : `Clicked Make an enquiry${d.label ? ` — ${d.label}` : ''}`;
       case 'back_navigation': return `Went back to the ${scr[d.to]} (${by[d.method]})`;
       case 'unavailable_link': return `Clicked “${d.label}” in the site menu, which is not part of the prototype`;
       case 'click': return d.miss ? `Clicked with no effect (${scr[d.screen]})` : `Click: ${d.element}`;
@@ -134,19 +137,37 @@
   }
   const NAVTYPES = new Set(['category_selected', 'filter_changed', 'programme_selected', 'section_opened', 'back_navigation', 'task_restarted']);
 
+  function appliedList(s) {
+    return s.events.filter((e) => e.type === 'cta_clicked' && e.data?.value === 'apply').map((e) => ({
+      programme_id: e.data.programme_id,
+      label: e.data.label || data.study.programmes.find((p) => p.programme_id === e.data.programme_id)?.official_name || e.data.programme_id || 'Programme',
+      ref: e.data.ref || null,
+      variant: e.variant,
+      ts: e.ts
+    }));
+  }
+
   function renderPeople() {
+    replayStop();
     const list = [...data.sessions].sort((a, b) => b.created_at.localeCompare(a.created_at));
     if (!list.some((s) => s.session_id === ui.person)) ui.person = list[0].session_id;
     const s = list.find((x) => x.session_id === ui.person);
+    if (!s.test_order.includes(ui.rVariant)) ui.rVariant = s.test_order[0];
     const wasOpen = $('#people details')?.open;
     const status = s.status === 'completed' ? 'Completed' : s.left_at ? 'Stopped early' : 'Incomplete';
     const next = s.test_order.find((v) => s.variants[v].status !== 'completed');
+    const apps = appliedList(s);
+    const appsHtml = apps.length
+      ? apps.map((a) => `<span class="badge-ok">✓ ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''} · ${V[a.variant]}</span>`).join('')
+      : '<span class="hint">None</span>';
     $('#people').innerHTML = `<h2>Participants</h2>
-      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.participant_id ? ` (${esc(x.participant_id)})` : ''}, ${when(x.created_at)}${x.status === 'completed' ? '' : ', incomplete'}</option>`).join('')}</select></div>
+      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.participant_id ? ` (${esc(x.participant_id)})` : ''}, ${when(x.created_at)}${appliedList(x).length ? ', applied' : ''}${x.status === 'completed' ? '' : ', incomplete'}</option>`).join('')}</select></div>
         ${next ? `<a class="btn" target="_blank" rel="noopener" href="${PAGE[next]}?session=${encodeURIComponent(s.session_id)}">Resume this session</a>` : ''}<button class="btn danger" id="del-one">Delete this session</button><span id="one-status" role="status"></span></div>
       <dl class="facts"><div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div><div><dt>Status</dt><dd>${status}</dd></div><div><dt>Test order</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div><div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
-        ${VS.map((v) => `<div><dt>Confidence, ${V[v].toLowerCase()}</dt><dd>${s.variants[v].confidence ? `${s.variants[v].confidence} of 5` : 'Not rated'}</dd></div>`).join('')}</dl>
+        ${VS.map((v) => `<div><dt>Confidence, ${V[v].toLowerCase()}</dt><dd>${s.variants[v].confidence ? `${s.variants[v].confidence} of 5` : 'Not rated'}</dd></div>`).join('')}
+        <div><dt>Applications submitted</dt><dd>${appsHtml}</dd></div></dl>
       ${s.test_order.map((v) => person(s, v)).join('')}
+      <section class="replay" id="person-replay"></section>
       <details ${wasOpen ? 'open' : ''}><summary>Interaction timeline (${s.events.filter(readable).length} events)</summary>${timeline(s)}</details>`;
     $('#who').value = ui.person;
     $('#who').onchange = (ev) => { ui.person = ev.target.value; renderPeople(); $('#who').focus(); };
@@ -161,6 +182,7 @@
       if (!el.outcome.value) { st.textContent = 'Choose an outcome.'; return; }
       try { await api(`/api/sessions/${s.session_id}/outcome`, 'POST', { variant: f.dataset.v, task: f.dataset.t, outcome: el.outcome.value, independent: el.independent.value, note: f.dataset.note }); await load(); } catch (e) { st.textContent = e.message; }
     }; });
+    renderPersonReplay(s);
   }
   function person(s, v) {
     const rows = data.study.tasks.map((t) => {
@@ -177,7 +199,335 @@
     return `<div class="person"><h3 style="margin-top:20px">${key(v)}</h3><div class="scroll"><table><thead><tr><th scope="col">Task</th><th scope="col">Outcome</th><th scope="col">Time</th><th scope="col">Backtracks</th><th scope="col">Clicks</th><th scope="col">Navigation and selections</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   }
   // Clicks that caused a selection are already listed as that selection.
-  const readable = (e) => e.type !== 'pointer_grid' && (e.type !== 'click' || e.data.miss);
+  const readable = (e) => e.type !== 'pointer_grid' && e.type !== 'pointer_path' && (e.type !== 'click' || e.data.miss);
+
+  /* ---------- per-user heatmap & mouse movement video replay ---------- */
+  const mmss = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  function heatColor(t) {
+    // 0 -> blue, 0.4 -> green, 0.7 -> yellow, 1 -> red
+    const stops = [[31, 95, 168], [46, 173, 120], [245, 189, 32], [217, 50, 38]];
+    const scaled = Math.min(1, Math.max(0, t)) * (stops.length - 1);
+    const i = Math.min(stops.length - 2, Math.floor(scaled));
+    const f = scaled - i;
+    const r = Math.round(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f);
+    const g = Math.round(stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f);
+    const b = Math.round(stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f);
+    return `${r},${g},${b}`;
+  }
+  function paintHeatDot(ctx, x, y, radius, alpha) {
+    const grd = ctx.createRadialGradient(x, y, 0, x, y, radius);
+    grd.addColorStop(0, `rgba(217,50,38,${alpha})`);
+    grd.addColorStop(0.45, `rgba(245,189,32,${alpha * 0.65})`);
+    grd.addColorStop(0.75, `rgba(46,173,120,${alpha * 0.35})`);
+    grd.addColorStop(1, 'rgba(31,95,168,0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  function buildReplayData(s, variant, taskFilter) {
+    const evs = s.events.filter((e) => e.variant === variant && (taskFilter === 'all' || e.task === taskFilter));
+    const startTs = evs.length ? new Date(evs[0].ts).getTime() : 0;
+    const path = [];
+    const clicks = [];
+    const banners = [];
+    // Track task attempt start timestamps so pointer_path samples (relative to task start) align on one timeline.
+    const taskStart = new Map();
+    for (const e of evs) {
+      const tk = `${e.task}:${e.attempt || 1}`;
+      if (e.type === 'task_started' && e.task && !taskStart.has(tk)) taskStart.set(tk, new Date(e.ts).getTime() - startTs);
+    }
+    let hasExact = false;
+    for (const e of evs) {
+      const rel = Math.max(0, new Date(e.ts).getTime() - startTs);
+      if (e.type === 'pointer_path' && Array.isArray(e.data?.samples)) {
+        const tk = `${e.task}:${e.attempt || 1}`;
+        const base = (e.task && taskStart.has(tk)) ? taskStart.get(tk) : 0;
+        for (const smp of e.data.samples) {
+          if (Array.isArray(smp) && smp.length >= 4) {
+            hasExact = true;
+            path.push({ t: base + Number(smp[0] || 0), xn: Number(smp[1]) || 0, y: Number(smp[2]) || 0, screen: smp[3] || 'start' });
+          }
+        }
+      } else if (e.type === 'click' && e.data?.cell) {
+        const xn = Math.round(((Number(e.data.cell[0]) + 0.5) / 24) * 1000);
+        const y = Math.round((Number(e.data.cell[1]) + 0.5) * 40);
+        clicks.push({ t: rel, xn, y, screen: e.data.screen || 'start', element: e.data.element || '' });
+      } else if (e.type === 'cta_clicked' && e.data?.value === 'apply') {
+        banners.push({ t: rel, text: `Application submitted: ${e.data.label || 'Programme'}` });
+      }
+    }
+    path.sort((a, b) => a.t - b.t);
+    // Fallback for older sessions recorded before pointer_path existed: build path from clicks & pointer_grid.
+    if (!path.length) {
+      for (const c of clicks) path.push({ t: c.t, xn: c.xn, y: c.y, screen: c.screen });
+      if (!path.length) {
+        const grids = evs.filter((e) => e.type === 'pointer_grid');
+        let gt = 0;
+        for (const g of grids) {
+          for (const [k, n] of Object.entries(g.data.cells || {})) {
+            const [cx, cy] = k.split(',').map(Number);
+            const xn = Math.round(((cx + 0.5) / 24) * 1000);
+            const y = Math.round((cy + 0.5) * 40);
+            for (let j = 0; j < Math.min(Number(n) || 1, 3); j++) { path.push({ t: gt, xn, y, screen: g.data.screen || 'start' }); gt += 250; }
+          }
+        }
+      }
+    }
+    // Normalise timeline start to 0 so playback begins immediately.
+    const allT = [...path.map((p) => p.t), ...clicks.map((c) => c.t), ...banners.map((b) => b.t)];
+    const minT = allT.length ? Math.min(...allT) : 0;
+    path.forEach((p) => { p.t -= minT; });
+    clicks.forEach((c) => { c.t -= minT; });
+    banners.forEach((b) => { b.t -= minT; });
+    const duration = Math.max(1500, ...path.map((p) => p.t), ...clicks.map((c) => c.t), ...banners.map((b) => b.t)) + 600;
+    // Pick representative programme/category for iframe previews.
+    const cat = evs.find((e) => e.type === 'category_selected')?.data?.value || '';
+    const prog = evs.find((e) => e.type === 'programme_selected')?.data?.programme_id || '';
+    return { path, clicks, banners, duration, hasExact, cat, prog };
+  }
+  function screenName(sc) { return sc === 'results' ? 'Programme list' : sc === 'detail' ? 'Programme page' : 'Starting page'; }
+
+  function renderPersonReplay(s) {
+    const box = $('#person-replay');
+    if (!box) return;
+    const opt = (o, cur) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    const taskOpts = { all: 'All tasks', ...Object.fromEntries(data.study.tasks.map((t, i) => [t.id, `Task ${i + 1}: ${t.short}`])) };
+    const varOpts = Object.fromEntries(s.test_order.map((v) => [v, V[v]]));
+    const replay = buildReplayData(s, ui.rVariant, ui.rTask);
+    const hasData = replay.path.length > 0 || replay.clicks.length > 0;
+    box.innerHTML = `<h3>${esc(s.participant_name)}’s mouse movement heatmap &amp; video replay</h3>
+      <p class="hint">${replay.hasExact ? 'Recorded pointer trajectory, clicks, and heatmap for this participant.' : hasData ? 'No high-frequency pointer track in this older session — showing reconstructed heatmap and motion from recorded clicks/cells.' : 'No mouse movement recorded for this selection yet.'}</p>
+      <div class="controls">
+        <div class="field"><label for="r-var">Prototype</label><select id="r-var">${opt(varOpts, ui.rVariant)}</select></div>
+        <div class="field"><label for="r-task">Task</label><select id="r-task">${opt(taskOpts, ui.rTask)}</select></div>
+        <div class="field"><label for="r-mode">View</label><select id="r-mode">${opt({ video: 'Mouse movement video', heat: 'Heatmap overlay' }, ui.rMode)}</select></div>
+        ${ui.rMode === 'heat' ? `<div class="field"><label for="r-screen">Screen</label><select id="r-screen">${opt({ start: 'Starting page', results: 'Programme list', detail: 'Programme page' }, ui.rScreen)}</select></div>` : ''}
+      </div>
+      <div id="r-body"></div>
+      <p class="legend"><span>Low</span><span class="ramp thermal"></span><span>High</span><span>Thermal mouse activity intensity for ${esc(s.participant_name)}.</span></p>`;
+    $('#r-var').onchange = (ev) => { ui.rVariant = ev.target.value; renderPersonReplay(s); };
+    $('#r-task').onchange = (ev) => { ui.rTask = ev.target.value; renderPersonReplay(s); };
+    $('#r-mode').onchange = (ev) => { ui.rMode = ev.target.value; renderPersonReplay(s); };
+    const rScr = $('#r-screen');
+    if (rScr) rScr.onchange = (ev) => { ui.rScreen = ev.target.value; renderPersonReplay(s); };
+    if (!hasData) { $('#r-body').innerHTML = '<p class="hint">Run a task with mouse movement on this prototype to generate the heatmap and video replay.</p>'; return; }
+    if (ui.rMode === 'heat') renderUserHeatmap(s, replay);
+    else renderUserVideo(s, replay);
+  }
+
+  function previewSrc(variant, screen, cat, prog) {
+    const q = new URLSearchParams({ preview: screen });
+    if (screen === 'results' && cat) q.set('primary', cat);
+    if (screen === 'detail' && prog) q.set('programme', prog);
+    return `${PAGE[variant]}?${q}`;
+  }
+
+  function renderUserHeatmap(s, replay) {
+    const W = 1280; const H = 720;
+    const host = $('#r-body');
+    const sc = ui.rScreen;
+    const pts = replay.path.filter((p) => p.screen === sc);
+    const clks = replay.clicks.filter((c) => c.screen === sc);
+    const grids = s.events.filter((e) => e.type === 'pointer_grid' && e.variant === ui.rVariant && (ui.rTask === 'all' || e.task === ui.rTask) && e.data.screen === sc);
+    host.innerHTML = `<div class="user-heat" id="uheat"></div><p class="hint" style="margin-top:8px">${pts.length} pointer samples · ${clks.length} click${clks.length === 1 ? '' : 's'} on ${screenName(sc)}.</p>`;
+    const wrap = $('#uheat');
+    const scale = Math.max(0.2, wrap.clientWidth / W);
+    const maxY = Math.max(H, ...pts.map((p) => p.y + 80), ...clks.map((c) => c.y + 80));
+    const fullH = Math.min(2200, maxY);
+    wrap.style.height = `${fullH * scale}px`;
+    const f = document.createElement('iframe');
+    f.src = previewSrc(ui.rVariant, sc, replay.cat, replay.prog);
+    f.title = `${V[ui.rVariant]} preview`; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
+    f.style.cssText = `width:${W}px;height:${fullH}px;transform:scale(${scale})`;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = fullH;
+    const ctx = cv.getContext('2d');
+    if (pts.length) {
+      pts.forEach((p) => paintHeatDot(ctx, (p.xn / 1000) * W, p.y, 46, 0.16));
+    } else {
+      grids.forEach((g) => Object.entries(g.data.cells || {}).forEach(([k, n]) => {
+        const [cx, cy] = k.split(',').map(Number);
+        paintHeatDot(ctx, ((cx + 0.5) / 24) * W, (cy + 0.5) * 40, 52, Math.min(0.45, 0.1 + Number(n) * 0.08));
+      }));
+    }
+    clks.forEach((c) => {
+      const cx = (c.xn / 1000) * W;
+      ctx.beginPath(); ctx.arc(cx, c.y, 10, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(217,50,38,0.85)'; ctx.fill();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+    });
+    wrap.append(f, cv);
+  }
+
+  function drawBlueprint(ctx, W, H, screen, variant, title, subtitle, bannerText) {
+    // Background used when exporting a self-contained .webm video file.
+    ctx.fillStyle = '#faf9f7'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#162a5b'; ctx.fillRect(0, 0, W, 56);
+    ctx.fillStyle = '#fff'; ctx.font = '600 18px system-ui, sans-serif';
+    ctx.fillText(`Crescent University · ${V[variant]} · ${screenName(screen)}`, 24, 34);
+    ctx.fillStyle = '#cdd6ec'; ctx.font = '400 14px system-ui, sans-serif';
+    ctx.fillText(title, W - Math.min(480, ctx.measureText(title).width + 24), 33);
+    // Faint layout wireframe matching the prototype page.
+    ctx.strokeStyle = '#dadde4'; ctx.fillStyle = '#f0f2f7'; ctx.lineWidth = 1.5;
+    if (screen === 'start') {
+      ctx.fillRect(64, 110, 360, 44); ctx.fillRect(64, 170, 300, 18);
+      for (let i = 0; i < 6; i++) { const y = 100 + i * 74; ctx.fillRect(520, y, 680, 58); ctx.strokeRect(520, y, 680, 58); }
+    } else if (screen === 'results') {
+      ctx.fillRect(64, 96, 520, 36); ctx.fillRect(64, 148, 760, 40);
+      for (let i = 0; i < 6; i++) { const y = 216 + i * 72; ctx.fillRect(64, y, 1136, 56); ctx.strokeRect(64, y, 1136, 56); }
+    } else {
+      ctx.fillRect(64, 100, 740, 46); ctx.fillRect(64, 168, 740, 48); ctx.fillRect(64, 240, 740, 300); ctx.strokeRect(64, 240, 740, 300);
+      ctx.fillRect(860, 100, 340, 200); ctx.strokeRect(860, 100, 340, 200);
+      ctx.fillStyle = '#162a5b'; ctx.fillRect(888, 176, 284, 44);
+      ctx.fillStyle = '#fff'; ctx.font = '600 16px system-ui, sans-serif'; ctx.fillText('Apply now', 988, 204);
+    }
+    if (bannerText) {
+      ctx.fillStyle = '#165934'; ctx.fillRect(360, 620, 560, 52);
+      ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui, sans-serif';
+      ctx.fillText(`✓ ${bannerText}`, 386, 652);
+    }
+    if (subtitle) {
+      ctx.fillStyle = 'rgba(15,25,51,0.82)'; ctx.fillRect(20, H - 46, 240, 30);
+      ctx.fillStyle = '#fff'; ctx.font = '600 14px ui-monospace, monospace';
+      ctx.fillText(subtitle, 32, H - 26);
+    }
+  }
+
+  function paintReplayFrame(ctx, W, H, replay, tNow, scrollY) {
+    const upto = replay.path.filter((p) => p.t <= tNow);
+    const activeScreen = upto.length ? upto[upto.length - 1].screen : (replay.path[0]?.screen || 'start');
+    // Heat accumulation for the current screen up to tNow.
+    upto.filter((p) => p.screen === activeScreen).forEach((p) => {
+      paintHeatDot(ctx, (p.xn / 1000) * W, p.y - scrollY, 34, 0.08);
+    });
+    // Recent fading trail.
+    const trail = upto.filter((p) => p.screen === activeScreen && tNow - p.t < 2400).slice(-28);
+    if (trail.length > 1) {
+      ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (let i = 1; i < trail.length; i++) {
+        const a = 1 - (tNow - trail[i].t) / 2400;
+        ctx.strokeStyle = `rgba(106,76,226,${Math.max(0.08, a * 0.85)})`;
+        ctx.beginPath();
+        ctx.moveTo((trail[i - 1].xn / 1000) * W, trail[i - 1].y - scrollY);
+        ctx.lineTo((trail[i].xn / 1000) * W, trail[i].y - scrollY);
+        ctx.stroke();
+      }
+    }
+    // Click ripples within 900 ms.
+    replay.clicks.filter((c) => c.t <= tNow && tNow - c.t < 900 && c.screen === activeScreen).forEach((c) => {
+      const p = (tNow - c.t) / 900;
+      const cx = (c.xn / 1000) * W; const cy = c.y - scrollY;
+      ctx.strokeStyle = `rgba(217,50,38,${1 - p})`; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, cy, 8 + p * 34, 0, Math.PI * 2); ctx.stroke();
+    });
+    // Current pointer cursor arrow.
+    if (upto.length) {
+      const cur = upto[upto.length - 1];
+      const cx = (cur.xn / 1000) * W; const cy = cur.y - scrollY;
+      ctx.save(); ctx.translate(cx, cy);
+      ctx.fillStyle = '#0f1933'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 22); ctx.lineTo(6, 17); ctx.lineTo(11, 25); ctx.lineTo(15, 23); ctx.lineTo(10, 15); ctx.lineTo(17, 14); ctx.closePath();
+      ctx.fill(); ctx.stroke(); ctx.restore();
+    }
+    return activeScreen;
+  }
+
+  function renderUserVideo(s, replay) {
+    const W = 1280; const H = 720;
+    const host = $('#r-body');
+    host.innerHTML = `<div class="replay-stage" id="rstage"><iframe id="rframe" tabindex="-1" aria-hidden="true"></iframe><canvas id="rcanvas" width="${W}" height="${H}"></canvas><div class="replay-hud"><span class="dot"></span><span id="rhud">Starting page</span></div></div>
+      <div class="replay-bar">
+        <button class="btn primary" type="button" id="rplay">Play</button>
+        <input type="range" id="rseek" min="0" max="${replay.duration}" value="0" aria-label="Replay timeline">
+        <span class="replay-time" id="rtime">00:00 / ${mmss(replay.duration)}</span>
+        <select id="rspeed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <button class="btn" type="button" id="rdl">Download video (.webm)</button>
+        <span class="hint" id="rstatus" role="status"></span>
+      </div>`;
+    const stage = $('#rstage'); const frame = $('#rframe'); const cv = $('#rcanvas'); const ctx = cv.getContext('2d');
+    const playBtn = $('#rplay'); const seek = $('#rseek'); const timeEl = $('#rtime'); const speedEl = $('#rspeed'); const hud = $('#rhud'); const dlBtn = $('#rdl'); const stEl = $('#rstatus');
+    const scale = Math.max(0.2, stage.clientWidth / W);
+    let shownScreen = null; let raf = null; let playing = false; let tNow = 0; let lastTick = 0;
+    const setIframe = (sc, scrollY) => {
+      if (sc !== shownScreen) { shownScreen = sc; frame.src = previewSrc(ui.rVariant, sc, replay.cat, replay.prog); }
+      frame.style.cssText = `width:${W}px;height:1800px;transform:translateY(${-scrollY * scale}px) scale(${scale})`;
+    };
+    const drawAt = (t) => {
+      tNow = Math.min(replay.duration, Math.max(0, t));
+      const upto = replay.path.filter((p) => p.t <= tNow);
+      const cur = upto[upto.length - 1] || replay.path[0] || { screen: 'start', y: 0 };
+      const scrollY = Math.max(0, Math.min(1080, cur.y - 360));
+      setIframe(cur.screen, scrollY);
+      ctx.clearRect(0, 0, W, H);
+      paintReplayFrame(ctx, W, H, replay, tNow, scrollY);
+      const ban = [...replay.banners].reverse().find((b) => b.t <= tNow && tNow - b.t < 4000);
+      if (ban) {
+        ctx.fillStyle = '#165934'; ctx.fillRect(340, H - 72, 600, 48);
+        ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui, sans-serif';
+        ctx.fillText(`✓ ${ban.text}`, 364, H - 42);
+      }
+      hud.textContent = `${screenName(cur.screen)} · ${mmss(tNow)}`;
+      seek.value = Math.round(tNow);
+      timeEl.textContent = `${mmss(tNow)} / ${mmss(replay.duration)}`;
+    };
+    const stop = () => { playing = false; if (raf) { cancelAnimationFrame(raf); raf = null; } playBtn.textContent = 'Play'; };
+    replayStop = stop;
+    const tick = (now) => {
+      if (!playing) return;
+      tNow += (now - lastTick) * Number(speedEl.value || 1);
+      lastTick = now;
+      drawAt(tNow);
+      if (tNow >= replay.duration) { stop(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    playBtn.onclick = () => {
+      if (playing) { stop(); return; }
+      if (tNow >= replay.duration) tNow = 0;
+      playing = true; lastTick = performance.now(); playBtn.textContent = 'Pause';
+      raf = requestAnimationFrame(tick);
+    };
+    seek.oninput = () => { stop(); drawAt(Number(seek.value)); };
+    drawAt(0);
+
+    dlBtn.onclick = async () => {
+      if (typeof MediaRecorder === 'undefined') { stEl.textContent = 'Video recording is not supported in this browser.'; return; }
+      dlBtn.disabled = true; stop();
+      const off = document.createElement('canvas'); off.width = W; off.height = H;
+      const octx = off.getContext('2d');
+      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      const stream = off.captureStream(24);
+      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const chunks = [];
+      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      const done = new Promise((res) => { rec.onstop = res; });
+      rec.start();
+      const stepMs = 42;
+      const exportDur = Math.min(replay.duration, 25000); // keep export fast (~real-time capped)
+      const factor = replay.duration / exportDur;
+      for (let et = 0; et <= exportDur; et += stepMs) {
+        const vt = Math.min(replay.duration, et * factor);
+        const upto = replay.path.filter((p) => p.t <= vt);
+        const cur = upto[upto.length - 1] || replay.path[0] || { screen: 'start', y: 0 };
+        const sy = Math.max(0, Math.min(1080, cur.y - 360));
+        const ban = [...replay.banners].reverse().find((b) => b.t <= vt && vt - b.t < 4000);
+        drawBlueprint(octx, W, H, cur.screen, ui.rVariant, `${s.participant_name}`, `${mmss(vt)} / ${mmss(replay.duration)}`, ban?.text);
+        paintReplayFrame(octx, W, H, replay, vt, sy);
+        stEl.textContent = `Recording video ${Math.round((et / exportDur) * 100)}%…`;
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      rec.stop();
+      await done;
+      const url = URL.createObjectURL(new Blob(chunks, { type: mime || 'video/webm' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${s.participant_name.replace(/[^\w-]+/g, '-').toLowerCase() || 'user'}-${ui.rVariant}-mouse-replay.webm`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      dlBtn.disabled = false;
+      stEl.textContent = 'Video downloaded.';
+    };
+  }
   function timeline(s) {
     let prev = null;
     return `<div class="timeline" tabindex="0" role="region" aria-label="Interaction timeline"><table><thead><tr><th scope="col">Time</th><th scope="col">Since last</th><th scope="col">Prototype</th><th scope="col">Task</th><th scope="col">Event</th></tr></thead><tbody>${s.events.filter(readable).map((e) => {

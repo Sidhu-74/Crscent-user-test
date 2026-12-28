@@ -24,6 +24,7 @@
 
   let study; let session = null; let run = null; // run = the task in progress
   let view = null;
+  const applied = new Map(); // programme_id -> confirmation code for this session
 
   async function api(url, options = {}) {
     const res = await fetch(url, options.body ? { ...options, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body) } : options);
@@ -71,7 +72,7 @@
           </fieldset>
           <div class="consent"><h3>What is recorded</h3>
             <p>This prototype records your interactions, selections, navigation paths and task completion, with your name, for internal UX research.</p>
-            <ul><li>It includes where you click, how long you hover over the main choices, and roughly where the pointer goes.</li><li>It does not record what you type, your clipboard, or anything outside this page.</li><li>You can ask the researcher to delete your session.</li></ul>
+            <ul><li>It includes where you click, how long you hover over the main choices, and your mouse movement for heatmap and replay review.</li><li>It does not record what you type, your clipboard, or anything outside this page.</li><li>You can ask the researcher to delete your session.</li></ul>
             <label class="choice"><input type="checkbox" id="consent" aria-describedby="consent-e"><span>I agree to take part and to this being recorded.</span></label>
             <p class="error" id="consent-e" hidden></p></div>
           <p class="error" id="form-e" role="alert" hidden></p>
@@ -150,7 +151,7 @@
   function startTask(task, i) {
     const rec = session.variants[VARIANT].tasks[task.id];
     rec.attempts += 1; rec.status = 'in_progress';
-    run = { task, i, token: Tracker.uid(), depth: 0, grid: new Map() };
+    run = { task, i, token: Tracker.uid(), depth: 0, grid: new Map(), path: [], startedAt: performance.now() };
     Tracker.setContext({ variant: VARIANT, task: task.id, attempt: rec.attempts });
     track('task_started', { index: i + 1 });
     screen(`<section class="strip" aria-label="Your task"><div class="wrap"><p><strong>Task ${i + 1} of ${study.tasks.length}</strong>${esc(task.text)}</p>
@@ -174,6 +175,7 @@
   function finishTask(how) {
     if (!run) return;
     flushGrid();
+    flushPath();
     endHover();
     track('task_finished', { how, destination: destination() });
     const { task, i } = run;
@@ -334,7 +336,29 @@
         <div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-${view.section}" tabindex="0">${view.section === 'overview'
           ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`
           : `<p>${esc(p.eligibility_summary)}</p>${shared ? `<p class="hint">These requirements apply to ${esc(shared)}.</p>` : ''}${p.eligibility_basis === 'not_verified' ? '<p class="hint">Eligibility for this programme has not been verified for this prototype.</p>' : ''}`}</div></article>
-        <aside class="next" aria-labelledby="next-h"><h2 id="next-h">Interested in this programme?</h2><button class="btn primary" data-el="cta:apply">Apply now</button><button class="btn" data-el="cta:enquire">Make an enquiry</button></aside></div>`;
+        <aside class="next" aria-labelledby="next-h"><h2 id="next-h">Interested in this programme?</h2>${applied.has(p.programme_id)
+          ? `<div class="applied-box" role="status"><strong>Application submitted</strong><p>Confirmation ID: <code>${esc(applied.get(p.programme_id))}</code></p><p class="hint">Your application for ${esc(p.official_name)} has been submitted. (Usability test prototype — no real application was sent.)</p></div>`
+          : `<button class="btn primary" data-el="cta:apply">Apply now</button>`}<button class="btn" data-el="cta:enquire">Make an enquiry</button></aside></div>`;
+  }
+
+  function showAppliedModal(prog, ref) {
+    $('.modal-back', document)?.remove();
+    const back = document.createElement('div');
+    back.className = 'modal-back';
+    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="app-ok-h">
+      <div class="ok-badge" aria-hidden="true">✓</div>
+      <h2 id="app-ok-h">Application submitted</h2>
+      <p>Your application for <strong>${esc(prog.official_name)}</strong> has been submitted successfully.</p>
+      <p class="modal-ref">Confirmation ID: <code>${esc(ref)}</code></p>
+      <p class="hint">This is a usability study prototype — no real university application was sent, and your submission has been recorded in the test results.</p>
+      <button class="btn primary" type="button" data-close>Done</button>
+    </div>`;
+    const close = () => back.remove();
+    back.addEventListener('click', (ev) => { if (ev.target === back || ev.target.closest('[data-close]')) close(); });
+    back.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') close(); });
+    app.append(back);
+    back.querySelector('[data-close]').focus();
+    live.textContent = ''; live.textContent = `Application submitted for ${prog.official_name}. Confirmation ID ${ref}.`;
   }
 
   let toastTimer;
@@ -370,7 +394,20 @@
       track('back_navigation', { from: view.screen, to: 'start', method: 'home' });
       open({ screen: 'start' });
     } else if (kind === 'nav') { track('unavailable_link', { label: value, screen: view.screen }); toast(`${value} is not part of this prototype.`); }
-    else if (kind === 'cta') { track('cta_clicked', { value, programme_id: view.programme }); toast('This is a research prototype. Nothing has been sent.'); }
+    else if (kind === 'cta') {
+      if (value === 'apply') {
+        const prog = byId(view.programme);
+        const ref = applied.get(view.programme) || `APP-${Tracker.uid().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+        applied.set(view.programme, ref);
+        track('cta_clicked', { value, submitted: true, ref, programme_id: view.programme, label: prog.official_name });
+        draw(false);
+        showAppliedModal(prog, ref);
+        flush();
+      } else {
+        track('cta_clicked', { value, programme_id: view.programme, label: byId(view.programme).official_name });
+        toast('This is a research prototype. No enquiry has been sent.');
+      }
+    }
   }
 
   /* ---------- what is observed inside the prototype area ---------- */
@@ -394,6 +431,13 @@
     for (const [s, ds] of Object.entries(cells)) for (const [d, c] of Object.entries(ds)) {
       const entries = Object.entries(c);
       for (let i = 0; i < entries.length; i += 400) track('pointer_grid', { screen: s, device: d, cells: Object.fromEntries(entries.slice(i, i + 400)) });
+    }
+  }
+  function flushPath() {
+    if (!run || !run.path.length) return;
+    const items = run.path.splice(0, run.path.length);
+    for (let i = 0; i < items.length; i += 150) {
+      track('pointer_path', { samples: items.slice(i, i + 150) });
     }
   }
   function observe(site) {
@@ -422,18 +466,33 @@
     });
     site.addEventListener('pointerleave', endHover);
     let lastSample = 0;
-    site.addEventListener('pointermove', (ev) => { // counts per 40px cell, at most four a second; no paths are kept
-      if (!run || ev.pointerType !== 'mouse' || performance.now() - lastSample < 250) return;
-      lastSample = performance.now();
-      const k = `${view.screen}|${device()}|${cell(site, ev).join(',')}`;
-      run.grid.set(k, (run.grid.get(k) || 0) + 1);
+    let lastPath = 0;
+    site.addEventListener('pointermove', (ev) => {
+      if (!run || ev.pointerType !== 'mouse') return;
+      const now = performance.now();
+      if (now - lastSample >= 250) {
+        lastSample = now;
+        const k = `${view.screen}|${device()}|${cell(site, ev).join(',')}`;
+        run.grid.set(k, (run.grid.get(k) || 0) + 1);
+      }
+      if (now - lastPath >= 90) {
+        lastPath = now;
+        const r = site.getBoundingClientRect();
+        if (r.width > 0) {
+          const xn = Math.round(Math.min(1000, Math.max(0, ((ev.clientX - r.left) / r.width) * 1000)));
+          const yp = Math.round(Math.max(0, ev.clientY - r.top));
+          const dv = device()[0]; // d, t, or m
+          run.path.push([Math.round(now - run.startedAt), xn, yp, view.screen, dv]);
+          if (run.path.length >= 150) flushPath();
+        }
+      }
     });
   }
   document.addEventListener('visibilitychange', () => {
     if (!run) return;
-    if (document.hidden) { endHover(); flushGrid(); track('page_hidden'); Tracker.flushOnExit(); } else track('page_visible');
+    if (document.hidden) { endHover(); flushGrid(); flushPath(); track('page_hidden'); Tracker.flushOnExit(); } else track('page_visible');
   });
-  window.addEventListener('pagehide', () => { if (run) { endHover(); flushGrid(); } Tracker.flushOnExit(); });
+  window.addEventListener('pagehide', () => { if (run) { endHover(); flushGrid(); flushPath(); } Tracker.flushOnExit(); });
 
   /* ================= start ================= */
   (async () => {

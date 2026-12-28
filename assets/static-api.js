@@ -13,7 +13,7 @@
   const PASSCODE = window.CU_PASSCODE || 'crescent-research';
   const EVENT_TYPES = new Set(['variant_started', 'task_started', 'task_restarted', 'task_finished', 'task_outcome', 'confidence_rated',
     'variant_completed', 'session_resumed', 'session_left', 'category_selected', 'filter_changed', 'programme_selected', 'results_viewed',
-    'section_opened', 'cta_clicked', 'back_navigation', 'unavailable_link', 'click', 'hover', 'pointer_grid', 'page_hidden', 'page_visible']);
+    'section_opened', 'cta_clicked', 'back_navigation', 'unavailable_link', 'click', 'hover', 'pointer_grid', 'pointer_path', 'page_hidden', 'page_visible']);
   const OUTCOMES = ['success', 'difficulty', 'fail'];
   const INDEPENDENT = ['yes', 'no'];
   const VARIANTS = ['subject', 'level'];

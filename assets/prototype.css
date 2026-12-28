@@ -93,6 +93,15 @@
 .next { background: var(--sunken); padding: 24px; display: grid; gap: 12px; align-content: start; align-self: start; }
 .next h2 { font-size: 1.25rem; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: calc(100% - 32px); background: var(--ink); color: #fff; padding: 12px 20px; border-radius: 3px; }
+.applied-box { background: #eaf7ef; border: 1px solid #2e7d4f; border-left: 4px solid #2e7d4f; border-radius: 3px; padding: 14px; display: grid; gap: 6px; color: #163d26; }
+.applied-box strong { font-size: 1rem; }
+.applied-box code { background: #d8efe0; padding: 2px 6px; border-radius: 2px; font-size: .875rem; }
+.modal-back { position: fixed; inset: 0; z-index: 20; background: rgba(14, 23, 46, .58); display: grid; place-items: center; padding: 24px; }
+.modal { width: min(460px, 100%); background: #fff; border-radius: 6px; padding: 32px 28px; display: grid; gap: 14px; justify-items: center; text-align: center; box-shadow: 0 24px 60px rgba(0, 0, 0, .28); }
+.ok-badge { width: 52px; height: 52px; border-radius: 50%; background: #2e7d4f; color: #fff; display: grid; place-items: center; font-size: 1.75rem; font-weight: 700; }
+.modal h2 { font-size: 1.625rem; color: var(--navy); }
+.modal-ref { background: var(--sunken); padding: 8px 14px; border-radius: 3px; font-weight: 600; }
+.modal-ref code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .04em; }
 
 @media (min-width: 900px) {
   .study { grid-template-columns: 5fr 6fr; }
