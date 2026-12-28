@@ -12,39 +12,51 @@
 <body>
 <div id="dash">
   <header class="top"><div class="page">
-    <div><h1>Programme discovery study</h1><p class="hint">Subject-first compared with level-first. <span id="updated"></span></p></div>
-    <div class="row"><button class="btn" type="button" id="dl-pdf">Download PDF</button><a class="btn" href="/api/export.csv">Tasks CSV</a><a class="btn" href="/api/export-events.csv">Events CSV</a><a class="btn" href="/api/export.json">JSON</a></div>
-  </div></header>
-  <nav class="jump" aria-label="Sections"><div class="page"><a href="#summary">Summary</a><a href="#funnel">Drop-off &amp; friction</a><a href="#compare">Comparison</a><a href="#tasks">Tasks</a><a href="#people">Participants</a><a href="#map">Interaction map</a><a href="#conclusion">Conclusion</a><a href="#data">Manage data</a></div></nav>
-  <p class="offline" id="offline" role="status" hidden>The server is not responding. The figures below may be out of date.</p>
-  <main class="page">
-    <section id="summary"></section>
-    <section id="empty" hidden></section>
-    <div id="filled" hidden>
-      <section id="funnel"></section>
-      <section id="compare"></section>
-      <section id="tasks"></section>
-      <section id="people"></section>
-      <section id="map"></section>
-      <section id="conclusion"></section>
+    <div><h1>Usability Test Results</h1><p class="hint">Click any participant name to view full details, heatmap, and mouse replay video. <span id="updated"></span></p></div>
+    <div class="row">
+      <button class="btn primary-inv" type="button" id="dl-zip">Download ZIP</button>
+      <button class="btn" type="button" id="dl-pdf">Download PDF</button>
+      <a class="btn" href="/api/export.csv">CSV</a>
     </div>
-    <section id="notes">
-      <h2>Researcher’s observations and conclusions</h2>
-      <p class="hint">Written by you, saved with the study and included in the JSON export.</p>
-      <form class="notes">
-        <div class="field"><label for="n-obs">Qualitative observations</label><textarea id="n-obs" rows="7" maxlength="20000"></textarea></div>
-        <div class="field"><label for="n-con">Final conclusions</label><textarea id="n-con" rows="7" maxlength="20000"></textarea></div>
-        <div class="row"><button class="btn primary" type="submit">Save notes</button><span id="n-status" role="status" class="hint"></span></div>
-      </form>
+  </div></header>
+  <p class="offline" id="offline" role="status" hidden>The server is not responding. The figures below may be out of date.</p>
+  <p class="zip-bar" id="zip-status" role="status" hidden></p>
+  <main class="page">
+    <section id="list-view">
+      <div id="summary"></div>
+      <div id="empty" hidden></div>
+      <div id="list-wrap" hidden>
+        <div class="list-head">
+          <h2>Participants</h2>
+          <div class="filter-pills" role="group" aria-label="Filter by prototype type">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="subject" aria-pressed="false">Type 1 (Subject-first)</button>
+            <button type="button" data-filter="level" aria-pressed="false">Type 2 (Level-first)</button>
+          </div>
+        </div>
+        <div id="participant-list" class="plist"></div>
+        <details class="drop-details" id="drop-wrap">
+          <summary>Drop-off funnel &amp; what was hardest to complete</summary>
+          <div id="funnel"></div>
+        </details>
+        <details class="drop-details" id="data-wrap">
+          <summary>Manage data &amp; extra exports</summary>
+          <div class="data-inner">
+            <div class="row">
+              <a class="btn" href="/api/export-events.csv">Events CSV</a>
+              <a class="btn" href="/api/export.json">Full JSON</a>
+            </div>
+            <p class="hint" style="margin-top:16px">Clearing removes every participant session and cannot be undone. Download the ZIP first.</p>
+            <form class="clear row"><div class="field"><label for="del">Type DELETE to confirm</label><input type="text" id="del" autocomplete="off"></div><button class="btn danger" type="submit" disabled>Clear all test data</button><span id="del-status" role="status"></span></form>
+          </div>
+        </details>
+      </div>
     </section>
-    <section id="data">
-      <h2>Manage data</h2>
-      <p>Clearing removes every session, every event and your notes. It cannot be undone, so export the JSON first.</p>
-      <form class="clear row"><div class="field"><label for="del">Type DELETE to confirm</label><input type="text" id="del" autocomplete="off"></div><button class="btn danger" type="submit" disabled>Clear all test data</button><span id="del-status" role="status"></span></form>
-    </section>
+    <section id="detail-view" hidden></section>
   </main>
 </div>
 <noscript><p>This page needs JavaScript.</p></noscript>
+<script src="assets/zip.js"></script>
 <script src="assets/results.js"></script>
 </body>
 </html>

@@ -2,15 +2,44 @@
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const V = { subject: 'Subject-first', level: 'Level-first' };
+  const V = { subject: 'Type 1 · Subject-first', level: 'Type 2 · Level-first' };
+  const V_SHORT = { subject: 'Type 1', level: 'Type 2' };
   const PAGE = { subject: 'subject-first.html', level: 'level-first.html' };
   const OUT = { success: 'Completed', difficulty: 'Completed with difficulty', fail: 'Not completed' };
-  const VS = ['subject', 'level'];
-  const ui = { scope: 'all', person: null, screen: 'start', device: null, layer: 'clicks', rVariant: null, rTask: 'all', rMode: 'video', rScreen: 'start' };
+  const NAVTYPES = new Set(['category_selected', 'filter_changed', 'programme_selected', 'section_opened', 'back_navigation', 'task_restarted', 'cta_clicked']);
+  const ui = { filter: 'all', person: null, rMode: 'video', rScreen: 'start', zipping: false };
+  let data = null;
   let replayStop = () => {};
-  let data = null; let notesLoaded = false;
 
-  const pct = (x) => (x === null ? '–' : `${Math.round(x * 100)}%`);
+  const dur = (ms) => { if (ms === null || ms === undefined || !Number.isFinite(ms)) return '–'; const s = ms / 1000; return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`; };
+  const mmss = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const slug = (s) => String(s || 'user').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'user';
+  const screenName = (sc) => sc === 'results' ? 'Programme list' : sc === 'detail' ? 'Programme page' : 'Starting page';
+
+  async function api(url, method = 'GET', body) {
+    const res = await fetch(url, body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(out.error || 'Something went wrong.'), { status: res.status });
+    return out;
+  }
+
+  function downloadBlob(name, blob) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  /* ---------- metrics helpers ---------- */
+  const primaryVariant = (s) => s.test_order?.[0] || 'subject';
+  function filteredSessions() {
+    if (!data) return [];
+    const list = [...data.sessions].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    if (ui.filter === 'all') return list;
+    return list.filter((s) => primaryVariant(s) === ui.filter);
+  }
   function journeyPct(s, v) {
     const evs = s.events.filter((e) => e.variant === v);
     const how = s.variants[v]?.completion_how;
@@ -21,6 +50,7 @@
     if (evs.some((e) => e.type === 'variant_started' || e.type === 'task_started') || s.variants[v]?.started_at) return 20;
     return 0;
   }
+  function sessionPct(s) { return journeyPct(s, primaryVariant(s)); }
   function dropoffInfo(s, v) {
     const evs = s.events.filter((e) => e.variant === v);
     const cta = evs.find((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire'));
@@ -32,310 +62,256 @@
     const stopped = !!left || s.variants[v]?.completion_how === 'stopped';
     return { done: false, type: stopped ? 'Stopped early' : 'Incomplete', step, pct: pctVal };
   }
-  function sessionJourneyPct(s) {
-    const vs = s.test_order.length ? s.test_order : VS;
-    return Math.round(vs.reduce((sum, v) => sum + journeyPct(s, v), 0) / vs.length);
+  function submittedList(s) {
+    return s.events.filter((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')).map((e) => ({
+      kind: e.data.value === 'enquire' ? 'Enquiry' : 'Application',
+      label: e.data.label || data.study.programmes.find((p) => p.programme_id === e.data.programme_id)?.official_name || e.data.programme_id || 'Programme',
+      ref: e.data.ref || null,
+      ts: e.ts
+    }));
   }
-  const pdfBtn = $('#dl-pdf');
-  if (pdfBtn) pdfBtn.onclick = () => {
-    const prev = document.title;
-    document.title = `usability-results-${new Date().toISOString().slice(0, 10)}`;
-    window.print();
-    setTimeout(() => { document.title = prev; }, 500);
-  };
-  const dur = (ms) => { if (ms === null || ms === undefined) return '–'; const s = ms / 1000; return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`; };
-  const num = (x) => (x === null || x === undefined ? '–' : (Math.round(x * 10) / 10).toFixed(1));
-  const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  const nTag = (n) => `<span class="n">n = ${n}</span>`;
-  const label = (list, id) => data.study[list].find((x) => x.id === id)?.label || id;
-  const taskShort = (id) => { const i = data.study.tasks.findIndex((t) => t.id === id); return `Task ${i + 1}: ${data.study.tasks[i].short}`; };
-  const key = (v) => `<span class="key ${v}"></span>${V[v]}`;
-
-  async function api(url, method = 'GET', body) {
-    const res = await fetch(url, body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(out.error || 'Something went wrong.'), { status: res.status });
-    return out;
+  function sessionDurationMs(s, v) {
+    const evs = s.events.filter((e) => e.variant === v);
+    if (evs.length < 2) return null;
+    return Math.max(0, new Date(evs[evs.length - 1].ts) - new Date(evs[0].ts));
   }
+  function frictionSignals(s, v) {
+    const evs = s.events.filter((e) => e.variant === v);
+    const drop = dropoffInfo(s, v);
+    const backs = evs.filter((e) => e.type === 'back_navigation').length;
+    const dead = evs.filter((e) => e.type === 'unavailable_link' || (e.type === 'click' && e.data?.miss)).length;
+    const cats = evs.filter((e) => e.type === 'category_selected');
+    let switches = 0;
+    cats.forEach((c, i) => { if (i && c.data?.value !== cats[i - 1].data?.value) switches++; });
+    const items = [];
+    if (!drop.done) items.push(`Stopped at ${drop.step}`);
+    if (backs) items.push(`${backs} backtrack${backs === 1 ? '' : 's'}`);
+    if (switches) items.push(`${switches} category switch${switches === 1 ? '' : 'es'}`);
+    if (dead) items.push(`${dead} dead/missed click${dead === 1 ? '' : 's'}`);
+    return { backs, dead, switches, items };
+  }
+  function describe(e) {
+    const d = e.data || {};
+    const scr = { start: 'starting page', results: 'programme list', detail: 'programme page' };
+    switch (e.type) {
+      case 'variant_started': return `Opened ${V[e.variant]} (${d.viewport || 'unknown screen'})`;
+      case 'variant_completed': return `Session ended (${d.how || 'completed'}, ${d.journey_pct ?? ''}${d.journey_pct !== undefined ? '%' : ''})`;
+      case 'task_started': return `Started exploring${d.desired_course ? ` — looking for ${d.desired_course}` : ''}`;
+      case 'task_restarted': return 'Restarted';
+      case 'task_finished': return d.how === 'stopped' ? `Stopped early at ${d.dropoff_step || 'portal'}` : `Finished (${d.how})`;
+      case 'session_left': return `Stopped test at ${d.dropoff_step || scr[d.screen] || 'portal'}`;
+      case 'session_resumed': return 'Resumed session';
+      case 'category_selected': return `Chose ${d.kind}: ${d.label}`;
+      case 'filter_changed': return `Filtered by ${d.kind}: ${d.label}`;
+      case 'programme_selected': return `Opened ${d.label}`;
+      case 'results_viewed': return `Viewed list (${d.count} programme${d.count === 1 ? '' : 's'})`;
+      case 'section_opened': return `Opened ${d.section} tab`;
+      case 'cta_clicked': return d.value === 'apply'
+        ? `Application submitted — ${d.label || 'Programme'}${d.ref ? ` [${d.ref}]` : ''}`
+        : `Enquiry submitted — ${d.label || 'Programme'}${d.ref ? ` [${d.ref}]` : ''}`;
+      case 'back_navigation': return `Went back to ${scr[d.to] || d.to}`;
+      case 'unavailable_link': return `Clicked menu link “${d.label}” (unavailable)`;
+      case 'click': return d.miss ? `Missed click on ${scr[d.screen] || 'page'}` : `Click: ${d.element}`;
+      case 'hover': return `Hovered ${(d.ms / 1000).toFixed(1)} s over ${d.element}`;
+      default: return e.type;
+    }
+  }
+  const readable = (e) => e.type !== 'pointer_grid' && e.type !== 'pointer_path' && (e.type !== 'click' || e.data?.miss);
 
-  /* ---------- load and live auto-refresh ---------- */
+  /* ---------- load & live auto-refresh ---------- */
   async function load() {
-    data = await api(`/api/results?scope=${ui.scope}`);
-    $('#dash').hidden = false; $('#offline').hidden = true;
+    data = await api('/api/results?scope=all');
+    $('#offline').hidden = true;
     $('#updated').textContent = `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`;
-    if (!notesLoaded) { $('#n-obs').value = data.notes.observations; $('#n-con').value = data.notes.conclusions; notesLoaded = true; }
     render();
   }
   async function checkUpdate(force = false) {
-    if (document.hidden && !force) return;
+    if ((document.hidden && !force) || ui.zipping) return;
     if (!data) { try { await load(); } catch { $('#offline').hidden = false; } return; }
     try {
       const { revision } = await api('/api/results/revision');
       $('#offline').hidden = true;
-      // Wait while the researcher is choosing something or watching a replay, so a refresh does not reset it.
-      if ((force || revision !== data.revision) && !document.activeElement?.closest('.mark, select, .replay')) await load();
+      if ((force || revision !== data.revision) && !document.activeElement?.closest('.replay, input[type=range], select')) {
+        await load();
+      }
     } catch (e) { if (!e.status) $('#offline').hidden = false; }
   }
   setInterval(() => checkUpdate(), 2000);
   window.addEventListener('storage', (ev) => { if (ev.key === 'cu-static-db') checkUpdate(true); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(true); });
 
+  /* ---------- view switcher ---------- */
   function render() {
-    renderSummary();
-    const none = data.sessions.length === 0;
-    $('#filled').hidden = none; $('#empty').hidden = !none;
-    if (none) {
-      $('#empty').innerHTML = `<div class="empty"><h2>No sessions recorded yet</h2><p>Results appear here once a participant starts a test. Nothing is estimated or filled in beforehand.</p>
-        <p class="row" style="margin-top:16px"><a class="btn primary" href="subject-first.html">Open subject-first</a><a class="btn" href="level-first.html">Open level-first</a></p></div>`;
-      return;
+    if (ui.person && data.sessions.some((s) => s.session_id === ui.person)) {
+      $('#list-view').hidden = true;
+      $('#detail-view').hidden = false;
+      renderDetail(data.sessions.find((s) => s.session_id === ui.person));
+    } else {
+      replayStop();
+      ui.person = null;
+      $('#detail-view').hidden = true;
+      $('#list-view').hidden = false;
+      renderList();
     }
-    renderFunnel(); renderCompare(); renderTasks(); renderPeople(); renderMap(); renderConclusion();
   }
 
-  /* ---------- A2. drop-off funnel & hardest steps ---------- */
-  function renderFunnel() {
+  /* ---------- listing view ---------- */
+  function renderList() {
+    const all = data.sessions;
+    const c1 = all.filter((s) => primaryVariant(s) === 'subject').length;
+    const c2 = all.filter((s) => primaryVariant(s) === 'level').length;
+    const shown = filteredSessions();
+    const avgPct = shown.length ? Math.round(shown.reduce((sum, s) => sum + sessionPct(s), 0) / shown.length) : null;
+    const done100 = shown.filter((s) => sessionPct(s) === 100).length;
+    const stopped = shown.length - done100;
+
+    $('#summary').innerHTML = `<dl class="figures">
+      <div><dt>Participants</dt><dd>${shown.length}<small>${ui.filter === 'all' ? `${c1} Type 1 · ${c2} Type 2` : V[ui.filter]}</small></dd></div>
+      <div><dt>Completed 100%</dt><dd>${done100}<small>Applied or enquiry submitted</small></dd></div>
+      <div><dt>Stopped early</dt><dd>${stopped}<small>Drop-offs recorded</small></dd></div>
+      <div><dt>Avg. journey</dt><dd>${avgPct === null ? '–' : `${avgPct}%`}<small>Across shown participants</small></dd></div>
+    </dl>`;
+
+    const none = all.length === 0;
+    $('#empty').hidden = !none;
+    $('#list-wrap').hidden = none;
+    if (none) {
+      $('#empty').innerHTML = `<div class="empty"><h2>No participants yet</h2><p class="hint">Share either test link below. Participants appear here automatically once they start.</p>
+        <p class="row" style="margin-top:16px"><a class="btn primary" href="subject-first.html">Open Type 1 (Subject-first)</a><a class="btn" href="level-first.html">Open Type 2 (Level-first)</a></p></div>`;
+      return;
+    }
+
+    // Update filter pills & counts
+    document.querySelectorAll('.filter-pills button').forEach((btn) => {
+      const f = btn.dataset.filter;
+      const cnt = f === 'all' ? all.length : f === 'subject' ? c1 : c2;
+      btn.setAttribute('aria-pressed', String(ui.filter === f));
+      btn.textContent = f === 'all' ? `All (${cnt})` : f === 'subject' ? `Type 1 · Subject-first (${cnt})` : `Type 2 · Level-first (${cnt})`;
+      btn.onclick = () => { ui.filter = f; renderList(); };
+    });
+
+    if (!shown.length) {
+      $('#participant-list').innerHTML = `<div class="empty"><p class="hint">No ${V[ui.filter]} participants yet.</p></div>`;
+    } else {
+      $('#participant-list').innerHTML = shown.map((s) => {
+        const v = primaryVariant(s);
+        const drop = dropoffInfo(s, v);
+        return `<button type="button" class="pcard" data-open="${esc(s.session_id)}">
+          <div class="pcard-name"><strong>${esc(s.participant_name)}</strong><small>${when(s.created_at)}</small></div>
+          <div><span class="type-tag ${v}">${V_SHORT[v]} · ${v === 'subject' ? 'Subject' : 'Level'}</span></div>
+          <div class="pcard-course"><small>Desired course</small>${s.desired_course ? esc(s.desired_course) : '–'}</div>
+          <div class="pcard-pct"><div class="jpct"><span class="jbar"><i class="${drop.pct === 100 ? 'done' : ''}" style="width:${drop.pct}%"></i></span><strong class="${drop.pct === 100 ? 'pct-done' : ''}">${drop.pct}%</strong></div><span class="pct-sub">${drop.done ? esc(drop.type) : `Stopped: ${esc(drop.step)}`}</span></div>
+          <span class="pcard-go">View details →</span>
+        </button>`;
+      }).join('');
+      document.querySelectorAll('[data-open]').forEach((b) => {
+        b.onclick = () => { ui.person = b.dataset.open; ui.rMode = 'video'; render(); window.scrollTo(0, 0); };
+      });
+    }
+
+    renderFunnel(shown);
+  }
+
+  function renderFunnel(sessions) {
     const el = $('#funnel');
     if (!el) return;
-    const all = data.sessions;
-    const n = all.length;
+    const n = sessions.length;
     const steps = [
       { label: 'Started test', minPct: 20 },
       { label: 'Chose subject / level', minPct: 40 },
       { label: 'Viewed programme list / filtered', minPct: 60 },
       { label: 'Opened a programme page', minPct: 80 },
-      { label: 'Clicked Apply now / Submit enquiry', minPct: 100 }
+      { label: 'Applied / Submitted enquiry', minPct: 100 }
     ];
-    const counts = steps.map((st) => all.filter((s) => sessionJourneyPct(s) >= st.minPct).length);
-    let biggestDrop = { label: null, dropped: 0 };
-    const funnelRows = steps.map((st, idx) => {
-      const reached = counts[idx];
-      const prev = idx === 0 ? n : counts[idx - 1];
+    const counts = steps.map((st) => sessions.filter((s) => sessionPct(s) >= st.minPct).length);
+    let biggest = { label: null, dropped: 0 };
+    const rows = steps.map((st, i) => {
+      const reached = counts[i];
+      const prev = i === 0 ? n : counts[i - 1];
       const dropped = Math.max(0, prev - reached);
-      if (dropped > biggestDrop.dropped) biggestDrop = { label: st.label, dropped };
-      const rPct = n ? Math.round((reached / n) * 100) : 0;
-      const dPct = prev ? Math.round((dropped / prev) * 100) : 0;
-      return `<div class="fstep">
-        <div class="flabel"><strong>${st.minPct}%</strong> ${st.label}</div>
-        <div class="fbar"><i style="width:${rPct}%"></i></div>
-        <div class="fmeta">${reached} of ${n} (${rPct}%)${idx > 0 && dropped > 0 ? `<span class="fdrop">−${dropped} dropped (${dPct}%)</span>` : ''}</div>
-      </div>`;
+      if (dropped > biggest.dropped) biggest = { label: st.label, dropped };
+      const rp = n ? Math.round((reached / n) * 100) : 0;
+      const dp = prev ? Math.round((dropped / prev) * 100) : 0;
+      return `<div class="fstep"><div class="flabel"><strong>${st.minPct}%</strong> ${st.label}</div><div class="fbar"><i style="width:${rp}%"></i></div><div class="fmeta">${reached} of ${n} (${rp}%)${i > 0 && dropped > 0 ? `<span class="fdrop">−${dropped} dropped (${dp}%)</span>` : ''}</div></div>`;
     }).join('');
-
-    // Aggregate "what was hardest to complete" friction signals.
     const dropCounts = new Map();
-    let totalBacks = 0; let totalDead = 0; let totalSwitches = 0; let stoppedEarly = 0;
-    const firstChoices = [];
-    for (const s of all) {
-      for (const v of s.test_order) {
-        const info = dropoffInfo(s, v);
-        if (!info.done) {
-          stoppedEarly++;
-          dropCounts.set(info.step, (dropCounts.get(info.step) || 0) + 1);
-        }
-        const evs = s.events.filter((e) => e.variant === v);
-        totalBacks += evs.filter((e) => e.type === 'back_navigation').length;
-        totalDead += evs.filter((e) => e.type === 'unavailable_link' || (e.type === 'click' && e.data?.miss)).length;
-        const cats = evs.filter((e) => e.type === 'category_selected');
-        cats.forEach((c, i) => { if (i && c.data?.value !== cats[i - 1].data?.value) totalSwitches++; });
-        const startE = evs.find((e) => e.type === 'task_started');
-        const firstPick = evs.find((e) => ['category_selected', 'filter_changed', 'programme_selected'].includes(e.type));
-        if (startE && firstPick) firstChoices.push(Math.max(0, new Date(firstPick.ts) - new Date(startE.ts)));
-      }
-    }
-    const hardItems = [];
-    const topDrop = [...dropCounts].sort((a, b) => b[1] - a[1]);
-    topDrop.forEach(([step, cnt]) => hardItems.push({ text: `Stopped / dropped off at “${step}”`, count: cnt, sev: 'high' }));
-    if (totalBacks > 0) hardItems.push({ text: `Backtracked to an earlier screen (${totalBacks} total back navigations)`, count: totalBacks, sev: 'mid' });
-    if (totalSwitches > 0) hardItems.push({ text: `Changed subject/level choice after first pick (${totalSwitches} switches)`, count: totalSwitches, sev: 'mid' });
-    if (totalDead > 0) hardItems.push({ text: `Clicked dead/unavailable links or empty areas (${totalDead} clicks)`, count: totalDead, sev: 'mid' });
-    if (firstChoices.length) {
-      const avgFirst = firstChoices.reduce((a, b) => a + b, 0) / firstChoices.length;
-      if (avgFirst > 4000) hardItems.push({ text: `Slow first choice — took ${dur(avgFirst)} on average before picking a category`, count: firstChoices.length, sev: 'low' });
-    }
-    el.innerHTML = `<h2>Drop-off funnel &amp; hardest steps</h2>
-      <p class="hint">Shows exactly where participants stopped and what slowed them down or blocked completion.</p>
-      <div class="funnel">${funnelRows}</div>
-      ${biggestDrop.dropped > 0 ? `<p class="notice"><strong>Biggest drop-off step:</strong> reaching “${esc(biggestDrop.label)}” (${biggestDrop.dropped} participant${biggestDrop.dropped === 1 ? '' : 's'} dropped here).</p>` : (n ? '<p class="notice"><strong>No drop-offs yet:</strong> every participant reached 100% completion.</p>' : '')}
-      <div class="hard-box"><h3>What was hardest to complete</h3>
-      ${hardItems.length ? `<ul class="hard-list">${hardItems.map((h) => `<li class="sev-${h.sev}"><span>${esc(h.text)}</span><strong>${h.count}</strong></li>`).join('')}</ul>` : '<p class="hint">No friction signals or drop-offs recorded yet.</p>'}</div>`;
+    let backs = 0; let dead = 0; let switches = 0;
+    sessions.forEach((s) => {
+      const v = primaryVariant(s);
+      const d = dropoffInfo(s, v);
+      if (!d.done) dropCounts.set(d.step, (dropCounts.get(d.step) || 0) + 1);
+      const fr = frictionSignals(s, v);
+      backs += fr.backs; dead += fr.dead; switches += fr.switches;
+    });
+    const hard = [...dropCounts].sort((a, b) => b[1] - a[1]).map(([step, c]) => ({ text: `Dropped off at “${step}”`, c, sev: 'high' }));
+    if (backs) hard.push({ text: 'Backtracked to an earlier screen', c: backs, sev: 'mid' });
+    if (switches) hard.push({ text: 'Switched subject/level choice', c: switches, sev: 'mid' });
+    if (dead) hard.push({ text: 'Clicked unavailable link or missed area', c: dead, sev: 'mid' });
+    el.innerHTML = `<div class="funnel">${rows}</div>
+      ${biggest.dropped > 0 ? `<p class="notice"><strong>Biggest drop-off:</strong> ${esc(biggest.label)} (${biggest.dropped} dropped here).</p>` : (n ? '<p class="notice">Every shown participant reached 100% completion.</p>' : '')}
+      <div class="hard-box"><h3>What was hardest to complete</h3>${hard.length ? `<ul class="hard-list">${hard.map((h) => `<li class="sev-${h.sev}"><span>${esc(h.text)}</span><strong>${h.c}</strong></li>`).join('')}</ul>` : '<p class="hint">No drop-offs or friction recorded.</p>'}</div>`;
   }
 
-  /* ---------- A. summary ---------- */
-  function renderSummary() {
-    const s = data.summary;
-    const avgJourney = data.sessions.length ? Math.round(data.sessions.reduce((sum, x) => sum + sessionJourneyPct(x), 0) / data.sessions.length) : null;
-    const fullCount = data.sessions.filter((x) => sessionJourneyPct(x) === 100).length;
-    const f = (dt, dd, small = '') => `<div><dt>${dt}</dt><dd>${dd}${small ? `<small>${small}</small>` : ''}</dd></div>`;
-    $('#summary').innerHTML = `<h2>Study summary</h2><dl class="figures">
-      ${f('Participants', s.participants, `${s.sessions} session${s.sessions === 1 ? '' : 's'}`)}
-      ${f('Completed sessions', s.completed, `${fullCount} reached 100% journey`)}
-      ${f('Incomplete sessions', s.incomplete, 'kept and shown separately')}
-      ${f('Journey completion', avgJourney === null ? '–' : `${avgJourney}%`, '100% when Apply / Submit enquiry clicked')}
-      ${f('Task completion', pct(s.completion.value), `${s.completion.count} of ${s.completion.n} marked tasks`)}</dl>
-      <p class="notice">These are internal test sessions. They show how these participants used the prototypes and do not represent all prospective students.${s.sessions ? ` Breakdown: ${s.orders.subject} Type 1 (subject-first), ${s.orders.level} Type 2 (level-first).` : ''}${s.unmarked ? ` <strong>${s.unmarked} finished task${s.unmarked === 1 ? ' has' : 's have'} no outcome yet</strong> and ${s.unmarked === 1 ? 'is' : 'are'} left out of completion rates. Mark ${s.unmarked === 1 ? 'it' : 'them'} under Participants.` : ''}</p>`;
-  }
-
-  /* ---------- B. comparison ---------- */
-  function renderCompare() {
-    const c = data.comparison;
-    const r = (name, kind, k, fmt) => `<tr><th scope="row">${name}<span class="kind">${kind}</span></th>${VS.map((v) => { const x = c[v][k]; return `<td><span class="val">${fmt(x.value)}</span> ${(x.count !== undefined && x.n ? `<span class="n">${x.count} of ${x.n} tasks</span>` : nTag(x.n))}</td>`; }).join('')}</tr>`;
-    $('#compare').innerHTML = `<h2>Prototype comparison</h2>
-      <div class="controls"><div class="field"><label for="scope">Sessions included</label><select id="scope">
-        <option value="all">All sessions, including incomplete</option><option value="completed">Completed sessions only</option><option value="first">First prototype each participant saw</option></select></div></div>
-      ${ui.scope === 'first' ? '<p class="hint">This view removes the practice effect: everyone is counted only for the prototype they saw first. It compares different people, so samples are smaller.</p>' : ''}
-      <div class="scroll"><table><thead><tr><th scope="col">Metric</th>${VS.map((v) => `<th scope="col">${key(v)} <span class="n">${c[v].participants} participant${c[v].participants === 1 ? '' : 's'}</span></th>`).join('')}</tr></thead><tbody>
-      ${r('Task completion rate', 'Researcher’s mark. With or without difficulty.', 'completion', pct)}
-      ${r('Reached it independently', 'Researcher’s mark.', 'independent', pct)}
-      ${r('Average task completion time', 'Observed. Completed, uninterrupted tasks.', 'time', dur)}
-      ${r('Time before first selection', 'Observed. Finished, uninterrupted tasks.', 'first_selection', dur)}
-      ${r('Average backtracks per task', 'Inferred from back navigation.', 'backtracks', num)}
-      ${r('Average unnecessary clicks per task', 'Inferred. Clicks beyond the shortest route, completed tasks.', 'unnecessary', num)}
-      ${r('Average category changes per task', 'Inferred. Changing the first-level choice.', 'category_changes', num)}
-      ${r('Average confidence score', 'Participant’s rating, 1 to 5. Not a measure of success.', 'confidence', num)}
-      ${r('Task abandonment rate', 'Inferred. Gave up, or left unfinished.', 'abandonment', pct)}
-      </tbody></table></div>
-      <p class="hint" style="margin-top:14px">n is the sample size. It counts tasks, except for confidence, where it counts participants. A longer time is not automatically worse: people may be reading or comparing.</p>`;
-    const sel = $('#scope'); sel.value = ui.scope;
-    sel.onchange = async () => { ui.scope = sel.value; try { await load(); $('#scope').focus(); } catch { /* shown by the offline notice */ } };
-  }
-
-  /* ---------- C. tasks ---------- */
-  function renderTasks() {
-    const maxTime = Math.max(1, ...data.study.tasks.flatMap((t) => VS.map((v) => data.tasks[t.id][v].time.value || 0)));
-    const bars = (title, t, k, fmt, max) => `<div><h4>${title}</h4>${VS.map((v) => { const x = data.tasks[t.id][v][k]; return `<div class="bar ${v}" title="${V[v]}: ${fmt(x.value)}, n = ${x.n}"><span>${V[v]}</span><span class="track">${x.value ? `<i style="width:${(x.value / max) * 100}%"></i>` : ''}</span><span><b>${fmt(x.value)}</b> ${nTag(x.n)}</span></div>`; }).join('')}</div>`;
-    $('#tasks').innerHTML = `<h2>Task by task</h2><p class="hint">Uses the same sessions as the comparison above.</p>${data.study.tasks.map((t) => `<div class="task"><h3>${taskShort(t.id)}</h3><p class="hint">${esc(t.text)}${t.discovery ? '' : ' This task starts on the same programme page in both prototypes, so it works as a control and says little about discovery order.'}</p>
-      <div class="bars">${bars('Completion rate', t, 'completion', pct, 1)}${bars('Failure rate', t, 'failure', pct, 1)}${bars('Average time', t, 'time', dur, maxTime)}</div>
-      <div class="two">${VS.map((v) => { const d = data.tasks[t.id][v].difficulties; return `<div><h4>${key(v)}: navigation difficulties</h4>${d.length ? `<ul>${d.map((x) => `<li>${esc(x.text)} <span class="n">${x.count} of ${x.n}</span></li>`).join('')}</ul>` : `<p class="hint">${data.tasks[t.id][v].attempted ? 'None detected.' : 'Not attempted yet.'}</p>`}</div>`; }).join('')}</div></div>`).join('')}`;
-  }
-
-  /* ---------- D. participants ---------- */
-  function describe(e) {
-    const d = e.data; const by = { link: 'back link', browser: 'browser Back button', home: 'site name' };
-    const scr = { start: 'starting page', results: 'programme list', detail: 'programme page' };
-    switch (e.type) {
-      case 'variant_started': return `Started ${V[e.variant]}`;
-      case 'variant_completed': return `Finished ${V[e.variant]}`;
-      case 'task_started': return e.attempt > 1 ? `Resumed after an interruption (attempt ${e.attempt})` : 'Started the task';
-      case 'task_restarted': return 'Restarted the task';
-      case 'task_finished': return `${d.how === 'gave_up' ? 'Said they could not find it' : 'Said they were finished'}, on: ${d.destination?.label || 'unknown'}`;
-      case 'task_outcome': return d.outcome ? `Researcher marked: ${OUT[d.outcome]}` : 'Researcher chose to mark later';
-      case 'confidence_rated': return `Rated confidence ${d.value} of 5`;
-      case 'session_resumed': return 'Session resumed'; case 'session_left': return 'Stopped the test';
-      case 'category_selected': return `Chose ${d.kind}: ${d.label}`;
-      case 'filter_changed': return `Filtered by ${d.kind}: ${d.label}`;
-      case 'programme_selected': return `Opened ${d.label}`;
-      case 'results_viewed': return `Saw a list of ${d.count} programme${d.count === 1 ? '' : 's'}`;
-      case 'section_opened': return `Opened the ${d.section} section`;
-      case 'cta_clicked': return d.value === 'apply'
-        ? `Application submitted (Apply now)${d.label ? ` — ${d.label}` : ''}${d.ref ? ` [${d.ref}]` : ''}`
-        : `Enquiry submitted (Submit enquiry)${d.label ? ` — ${d.label}` : ''}${d.ref ? ` [${d.ref}]` : ''}`;
-      case 'back_navigation': return `Went back to the ${scr[d.to]} (${by[d.method]})`;
-      case 'unavailable_link': return `Clicked “${d.label}” in the site menu, which is not part of the prototype`;
-      case 'click': return d.miss ? `Clicked with no effect (${scr[d.screen]})` : `Click: ${d.element}`;
-      case 'hover': return `Hovered ${(d.ms / 1000).toFixed(1)} s over ${d.element === 'filter:all' ? 'All' : ([...data.study.subjects, ...data.study.levels].find((x) => x.id === d.element.split(':')[1])?.label || d.element)}`;
-      case 'page_hidden': return 'Switched away from the page'; case 'page_visible': return 'Returned to the page';
-      default: return e.type;
-    }
-  }
-  const NAVTYPES = new Set(['category_selected', 'filter_changed', 'programme_selected', 'section_opened', 'back_navigation', 'task_restarted']);
-
-  function appliedList(s) {
-    return s.events.filter((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')).map((e) => ({
-      kind: e.data.value === 'enquire' ? 'Enquiry' : 'Application',
-      programme_id: e.data.programme_id,
-      label: e.data.label || data.study.programmes.find((p) => p.programme_id === e.data.programme_id)?.official_name || e.data.programme_id || 'Programme',
-      ref: e.data.ref || null,
-      variant: e.variant,
-      ts: e.ts
-    }));
-  }
-
-  function renderPeople() {
+  /* ---------- participant detail view ---------- */
+  function renderDetail(s) {
     replayStop();
-    const list = [...data.sessions].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    if (!list.some((s) => s.session_id === ui.person)) ui.person = list[0].session_id;
-    const s = list.find((x) => x.session_id === ui.person);
-    if (!s.test_order.includes(ui.rVariant)) ui.rVariant = s.test_order[0];
-    const wasOpen = $('#people details')?.open;
-    const primaryV = s.test_order[0];
-    const drop = dropoffInfo(s, primaryV);
-    const status = drop.done ? `Completed — ${drop.type}` : drop.type;
-    const next = s.test_order.find((v) => s.variants[v].status !== 'completed');
-    const apps = appliedList(s);
-    const jPct = sessionJourneyPct(s);
-    const appsHtml = apps.length
-      ? apps.map((a) => `<span class="badge-ok">✓ ${a.kind}: ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''} · ${V[a.variant]}</span>`).join('')
-      : '<span class="hint">None</span>';
-    const evsP = s.events.filter((e) => e.variant === primaryV);
-    const backsP = evsP.filter((e) => e.type === 'back_navigation').length;
-    const deadP = evsP.filter((e) => e.type === 'unavailable_link' || (e.type === 'click' && e.data?.miss)).length;
-    const friction = [];
-    if (!drop.done) friction.push(`Stopped at ${drop.step}`);
-    if (backsP) friction.push(`${backsP} backtrack${backsP === 1 ? '' : 's'}`);
-    if (deadP) friction.push(`${deadP} dead/missed click${deadP === 1 ? '' : 's'}`);
-    const frictionHtml = friction.length ? friction.map((f) => `<span class="flag">${esc(f)}</span>`).join('') : '<span class="hint">Smooth journey (no friction detected)</span>';
-    $('#people').innerHTML = `<h2>Participants</h2>
-      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => { const p = sessionJourneyPct(x); return `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.desired_course ? ` — ${esc(x.desired_course)}` : ''}, ${when(x.created_at)} — ${p}%${p === 100 ? ' completed' : ''}</option>`; }).join('')}</select></div>
-        ${next ? `<a class="btn" target="_blank" rel="noopener" href="${PAGE[next]}?session=${encodeURIComponent(s.session_id)}">Resume this session</a>` : ''}<button class="btn danger" id="del-one">Delete this session</button><span id="one-status" role="status"></span></div>
+    const v = primaryVariant(s);
+    const drop = dropoffInfo(s, v);
+    const apps = submittedList(s);
+    const fr = frictionSignals(s, v);
+    const spent = sessionDurationMs(s, v);
+    const path = s.events.filter((e) => e.variant === v && NAVTYPES.has(e.type)).map((e) => esc(describe(e)));
+    const wasOpen = $('#detail-view details')?.open;
+
+    $('#detail-view').innerHTML = `
+      <div class="detail-top">
+        <button type="button" class="btn" id="back-list">← All participants</button>
+        <div class="row">
+          <button type="button" class="btn primary" id="dl-one-zip">Download participant ZIP</button>
+          <button type="button" class="btn danger" id="del-one">Delete</button>
+          <span id="one-status" class="hint" role="status"></span>
+        </div>
+      </div>
+      <div class="detail-head">
+        <h2>${esc(s.participant_name)}</h2>
+        <span class="type-tag ${v}">${V[v]}</span>
+      </div>
       <dl class="facts">
-        <div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div>
-        <div><dt>Desired course</dt><dd>${s.desired_course ? esc(s.desired_course) : '<span class="hint">Not entered</span>'}</dd></div>
-        <div><dt>Status</dt><dd>${esc(status)}</dd></div>
-        <div><dt>Prototype</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div>
-        <div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
-        <div><dt>Journey completed</dt><dd><div class="jpct"><span class="jbar"><i style="width:${jPct}%"></i></span><strong class="${jPct === 100 ? 'pct-done' : ''}">${jPct}%</strong></div></dd></div>
+        <div><dt>Desired course</dt><dd>${s.desired_course ? esc(s.desired_course) : '–'}</dd></div>
+        <div><dt>Status</dt><dd>${esc(drop.done ? `Completed — ${drop.type}` : drop.type)}</dd></div>
+        <div><dt>Journey completed</dt><dd><div class="jpct"><span class="jbar"><i class="${drop.pct === 100 ? 'done' : ''}" style="width:${drop.pct}%"></i></span><strong class="${drop.pct === 100 ? 'pct-done' : ''}">${drop.pct}%</strong></div></dd></div>
         <div><dt>Drop-off step</dt><dd>${drop.done ? '<span class="badge-ok">None (100%)</span>' : `<span class="flag">${esc(drop.step)}</span>`}</dd></div>
-        <div><dt>Applications / Enquiries</dt><dd>${appsHtml}</dd></div>
-        <div><dt>Hardest / friction points</dt><dd>${frictionHtml}</dd></div></dl>
-      ${s.test_order.map((v) => person(s, v)).join('')}
+        <div><dt>Time spent</dt><dd>${dur(spent)}</dd></div>
+        <div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
+        <div><dt>Submitted</dt><dd>${apps.length ? apps.map((a) => `<span class="badge-ok">✓ ${a.kind}: ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''}</span>`).join('') : '<span class="hint">None</span>'}</dd></div>
+        <div><dt>Hardest / friction</dt><dd>${fr.items.length ? fr.items.map((x) => `<span class="flag">${esc(x)}</span>`).join('') : '<span class="hint">Smooth journey</span>'}</dd></div>
+      </dl>
+      <div class="path-box"><h3>Journey path</h3><p class="path">${path.length ? path.join(' → ') : 'No selections recorded yet.'}</p></div>
       <section class="replay" id="person-replay"></section>
-      <details ${wasOpen ? 'open' : ''}><summary>Interaction timeline (${s.events.filter(readable).length} events)</summary>${timeline(s)}</details>`;
-    $('#who').value = ui.person;
-    $('#who').onchange = (ev) => { ui.person = ev.target.value; renderPeople(); $('#who').focus(); };
+      <details class="drop-details" ${wasOpen ? 'open' : ''}>
+        <summary>Full event timeline (${s.events.filter(readable).length} events)</summary>
+        ${timeline(s)}
+      </details>`;
+
+    $('#back-list').onclick = () => { replayStop(); ui.person = null; render(); window.scrollTo(0, 0); };
+    $('#dl-one-zip').onclick = () => exportZip([s], `${slug(s.participant_name)}-${s.session_id}.zip`);
     const del = $('#del-one');
     del.onclick = async () => {
-      if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = `Yes, delete ${s.participant_name}’s session`; $('#one-status').textContent = 'This cannot be undone.'; return; }
-      try { await api(`/api/sessions/${s.session_id}`, 'DELETE'); await load(); } catch (e) { $('#one-status').textContent = e.message; }
+      if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = `Confirm delete`; $('#one-status').textContent = 'Click again to delete permanently.'; return; }
+      try { await api(`/api/sessions/${s.session_id}`, 'DELETE'); ui.person = null; await load(); } catch (e) { $('#one-status').textContent = e.message; }
     };
-    document.querySelectorAll('.mark').forEach((f) => { f.onsubmit = async (ev) => {
-      ev.preventDefault();
-      const el = f.elements; const st = $('[role=status]', f);
-      if (!el.outcome.value) { st.textContent = 'Choose an outcome.'; return; }
-      try { await api(`/api/sessions/${s.session_id}/outcome`, 'POST', { variant: f.dataset.v, task: f.dataset.t, outcome: el.outcome.value, independent: el.independent.value, note: f.dataset.note }); await load(); } catch (e) { st.textContent = e.message; }
-    }; });
-    renderPersonReplay(s);
+    renderPersonReplay(s, v);
   }
-  function person(s, v) {
-    const rows = data.study.tasks.map((t) => {
-      const m = s.metrics[v][t.id];
-      if (!m) return `<tr><th scope="row">${taskShort(t.id)}</th><td colspan="5" class="hint">Not attempted</td></tr>`;
-      const o = m.observed; const i = m.inferred;
-      const path = s.events.filter((e) => e.variant === v && e.task === t.id && (NAVTYPES.has(e.type) || (e.type === 'task_started' && e.attempt > 1))).map((e) => esc(describe(e)));
-      const opt = (val, l, cur) => `<option value="${val}" ${cur === val ? 'selected' : ''}>${l}</option>`;
-      const mark = o.finished ? `<form class="mark" data-v="${v}" data-t="${t.id}" data-note="${esc(o.note)}"><select name="outcome" aria-label="Outcome for ${esc(taskShort(t.id))}">${o.outcome ? '' : '<option value="">Not marked</option>'}${Object.entries(OUT).map(([k, l]) => opt(k, l, o.outcome)).join('')}</select><select name="independent" aria-label="Reached independently"><option value="">Independent?</option>${opt('yes', 'Independently', o.independent)}${opt('no', 'Not independently', o.independent)}</select><button class="btn">Save</button><span role="status"></span></form>` : 'Not finished';
-      return `<tr><th scope="row">${taskShort(t.id)}${m.flags.map((x) => `<span class="flag">${esc(x)}</span>`).join('')}${o.note ? `<span class="kind">Note: ${esc(o.note)}</span>` : ''}</th>
-        <td>${mark}<span class="kind">System check: ${i.target_reached ? 'expected destination reached' : 'expected destination not detected'}</span></td><td>${dur(o.duration_ms)}<span class="kind">first choice ${dur(o.time_to_first_selection_ms)}</span></td>
-        <td>${i.backtracks}</td><td>${o.clicks}<span class="kind">${i.unnecessary_clicks === null ? '' : `${i.unnecessary_clicks} unnecessary`}</span></td><td class="path">${path.length ? path.join(' → ') : 'No selections'}</td></tr>`;
-    }).join('');
-    const jp = journeyPct(s, v);
-    return `<div class="person"><h3 style="margin-top:20px">${key(v)} <span class="badge-pct ${jp === 100 ? 'done' : ''}">Journey ${jp}%${jp === 100 ? ' completed' : ''}</span></h3><div class="scroll"><table><thead><tr><th scope="col">Task</th><th scope="col">Outcome</th><th scope="col">Time</th><th scope="col">Backtracks</th><th scope="col">Clicks</th><th scope="col">Navigation and selections</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
-  }
-  // Clicks that caused a selection are already listed as that selection.
-  const readable = (e) => e.type !== 'pointer_grid' && e.type !== 'pointer_path' && (e.type !== 'click' || e.data.miss);
 
-  /* ---------- per-user heatmap & mouse movement video replay ---------- */
-  const mmss = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
-  function heatColor(t) {
-    // 0 -> blue, 0.4 -> green, 0.7 -> yellow, 1 -> red
-    const stops = [[31, 95, 168], [46, 173, 120], [245, 189, 32], [217, 50, 38]];
-    const scaled = Math.min(1, Math.max(0, t)) * (stops.length - 1);
-    const i = Math.min(stops.length - 2, Math.floor(scaled));
-    const f = scaled - i;
-    const r = Math.round(stops[i][0] + (stops[i + 1][0] - stops[i][0]) * f);
-    const g = Math.round(stops[i][1] + (stops[i + 1][1] - stops[i][1]) * f);
-    const b = Math.round(stops[i][2] + (stops[i + 1][2] - stops[i][2]) * f);
-    return `${r},${g},${b}`;
+  function timeline(s) {
+    let prev = null;
+    return `<div class="timeline" tabindex="0" role="region" aria-label="Interaction timeline"><table><thead><tr><th>Time</th><th>Since last</th><th>Event</th></tr></thead><tbody>${s.events.filter(readable).map((e) => {
+      const t = new Date(e.ts); const gap = prev === null ? '' : dur(t - prev); prev = t;
+      return `<tr><td>${t.toLocaleTimeString()}</td><td>${gap}</td><td>${esc(describe(e))}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
   }
+
+  /* ---------- heatmap & mouse replay video ---------- */
   function paintHeatDot(ctx, x, y, radius, alpha) {
     const grd = ctx.createRadialGradient(x, y, 0, x, y, radius);
     grd.addColorStop(0, `rgba(217,50,38,${alpha})`);
@@ -343,28 +319,22 @@
     grd.addColorStop(0.75, `rgba(46,173,120,${alpha * 0.35})`);
     grd.addColorStop(1, 'rgba(31,95,168,0)');
     ctx.fillStyle = grd;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
   }
-  function buildReplayData(s, variant, taskFilter) {
-    const evs = s.events.filter((e) => e.variant === variant && (taskFilter === 'all' || e.task === taskFilter));
+  function buildReplayData(s, variant) {
+    const evs = s.events.filter((e) => e.variant === variant);
     const startTs = evs.length ? new Date(evs[0].ts).getTime() : 0;
-    const path = [];
-    const clicks = [];
-    const banners = [];
-    // Track task attempt start timestamps so pointer_path samples (relative to task start) align on one timeline.
     const taskStart = new Map();
     for (const e of evs) {
       const tk = `${e.task}:${e.attempt || 1}`;
       if (e.type === 'task_started' && e.task && !taskStart.has(tk)) taskStart.set(tk, new Date(e.ts).getTime() - startTs);
     }
+    const path = []; const clicks = []; const banners = [];
     let hasExact = false;
     for (const e of evs) {
       const rel = Math.max(0, new Date(e.ts).getTime() - startTs);
       if (e.type === 'pointer_path' && Array.isArray(e.data?.samples)) {
-        const tk = `${e.task}:${e.attempt || 1}`;
-        const base = (e.task && taskStart.has(tk)) ? taskStart.get(tk) : 0;
+        const base = taskStart.get(`${e.task}:${e.attempt || 1}`) || 0;
         for (const smp of e.data.samples) {
           if (Array.isArray(smp) && smp.length >= 4) {
             hasExact = true;
@@ -372,125 +342,47 @@
           }
         }
       } else if (e.type === 'click' && e.data?.cell) {
-        const xn = Math.round(((Number(e.data.cell[0]) + 0.5) / 24) * 1000);
-        const y = Math.round((Number(e.data.cell[1]) + 0.5) * 40);
-        clicks.push({ t: rel, xn, y, screen: e.data.screen || 'start', element: e.data.element || '' });
+        clicks.push({ t: rel, xn: Math.round(((Number(e.data.cell[0]) + 0.5) / 24) * 1000), y: Math.round((Number(e.data.cell[1]) + 0.5) * 40), screen: e.data.screen || 'start' });
       } else if (e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')) {
         banners.push({ t: rel, text: `${e.data.value === 'enquire' ? 'Enquiry' : 'Application'} submitted: ${e.data.label || 'Programme'}` });
       }
     }
     path.sort((a, b) => a.t - b.t);
-    // Fallback for older sessions recorded before pointer_path existed: build path from clicks & pointer_grid.
     if (!path.length) {
       for (const c of clicks) path.push({ t: c.t, xn: c.xn, y: c.y, screen: c.screen });
       if (!path.length) {
-        const grids = evs.filter((e) => e.type === 'pointer_grid');
         let gt = 0;
-        for (const g of grids) {
+        for (const g of evs.filter((e) => e.type === 'pointer_grid')) {
           for (const [k, n] of Object.entries(g.data.cells || {})) {
             const [cx, cy] = k.split(',').map(Number);
-            const xn = Math.round(((cx + 0.5) / 24) * 1000);
-            const y = Math.round((cy + 0.5) * 40);
-            for (let j = 0; j < Math.min(Number(n) || 1, 3); j++) { path.push({ t: gt, xn, y, screen: g.data.screen || 'start' }); gt += 250; }
+            for (let j = 0; j < Math.min(Number(n) || 1, 3); j++) { path.push({ t: gt, xn: Math.round(((cx + 0.5) / 24) * 1000), y: Math.round((cy + 0.5) * 40), screen: g.data.screen || 'start' }); gt += 250; }
           }
         }
       }
     }
-    // Normalise timeline start to 0 so playback begins immediately.
     const allT = [...path.map((p) => p.t), ...clicks.map((c) => c.t), ...banners.map((b) => b.t)];
     const minT = allT.length ? Math.min(...allT) : 0;
     path.forEach((p) => { p.t -= minT; });
     clicks.forEach((c) => { c.t -= minT; });
     banners.forEach((b) => { b.t -= minT; });
     const duration = Math.max(1500, ...path.map((p) => p.t), ...clicks.map((c) => c.t), ...banners.map((b) => b.t)) + 600;
-    // Pick representative programme/category for iframe previews.
     const cat = evs.find((e) => e.type === 'category_selected')?.data?.value || '';
     const prog = evs.find((e) => e.type === 'programme_selected')?.data?.programme_id || '';
     return { path, clicks, banners, duration, hasExact, cat, prog };
   }
-  function screenName(sc) { return sc === 'results' ? 'Programme list' : sc === 'detail' ? 'Programme page' : 'Starting page'; }
-
-  function renderPersonReplay(s) {
-    const box = $('#person-replay');
-    if (!box) return;
-    const opt = (o, cur) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
-    const taskOpts = { all: 'All tasks', ...Object.fromEntries(data.study.tasks.map((t, i) => [t.id, `Task ${i + 1}: ${t.short}`])) };
-    const varOpts = Object.fromEntries(s.test_order.map((v) => [v, V[v]]));
-    const replay = buildReplayData(s, ui.rVariant, ui.rTask);
-    const hasData = replay.path.length > 0 || replay.clicks.length > 0;
-    box.innerHTML = `<h3>${esc(s.participant_name)}’s mouse movement heatmap &amp; video replay</h3>
-      <p class="hint">${replay.hasExact ? 'Recorded pointer trajectory, clicks, and heatmap for this participant.' : hasData ? 'No high-frequency pointer track in this older session — showing reconstructed heatmap and motion from recorded clicks/cells.' : 'No mouse movement recorded for this selection yet.'}</p>
-      <div class="controls">
-        <div class="field"><label for="r-var">Prototype</label><select id="r-var">${opt(varOpts, ui.rVariant)}</select></div>
-        <div class="field"><label for="r-task">Task</label><select id="r-task">${opt(taskOpts, ui.rTask)}</select></div>
-        <div class="field"><label for="r-mode">View</label><select id="r-mode">${opt({ video: 'Mouse movement video', heat: 'Heatmap overlay' }, ui.rMode)}</select></div>
-        ${ui.rMode === 'heat' ? `<div class="field"><label for="r-screen">Screen</label><select id="r-screen">${opt({ start: 'Starting page', results: 'Programme list', detail: 'Programme page' }, ui.rScreen)}</select></div>` : ''}
-      </div>
-      <div id="r-body"></div>
-      <p class="legend"><span>Low</span><span class="ramp thermal"></span><span>High</span><span>Thermal mouse activity intensity for ${esc(s.participant_name)}.</span></p>`;
-    $('#r-var').onchange = (ev) => { ui.rVariant = ev.target.value; renderPersonReplay(s); };
-    $('#r-task').onchange = (ev) => { ui.rTask = ev.target.value; renderPersonReplay(s); };
-    $('#r-mode').onchange = (ev) => { ui.rMode = ev.target.value; renderPersonReplay(s); };
-    const rScr = $('#r-screen');
-    if (rScr) rScr.onchange = (ev) => { ui.rScreen = ev.target.value; renderPersonReplay(s); };
-    if (!hasData) { $('#r-body').innerHTML = '<p class="hint">Run a task with mouse movement on this prototype to generate the heatmap and video replay.</p>'; return; }
-    if (ui.rMode === 'heat') renderUserHeatmap(s, replay);
-    else renderUserVideo(s, replay);
-  }
-
   function previewSrc(variant, screen, cat, prog) {
     const q = new URLSearchParams({ preview: screen });
     if (screen === 'results' && cat) q.set('primary', cat);
     if (screen === 'detail' && prog) q.set('programme', prog);
     return `${PAGE[variant]}?${q}`;
   }
-
-  function renderUserHeatmap(s, replay) {
-    const W = 1280; const H = 720;
-    const host = $('#r-body');
-    const sc = ui.rScreen;
-    const pts = replay.path.filter((p) => p.screen === sc);
-    const clks = replay.clicks.filter((c) => c.screen === sc);
-    const grids = s.events.filter((e) => e.type === 'pointer_grid' && e.variant === ui.rVariant && (ui.rTask === 'all' || e.task === ui.rTask) && e.data.screen === sc);
-    host.innerHTML = `<div class="user-heat" id="uheat"></div><p class="hint" style="margin-top:8px">${pts.length} pointer samples · ${clks.length} click${clks.length === 1 ? '' : 's'} on ${screenName(sc)}.</p>`;
-    const wrap = $('#uheat');
-    const scale = Math.max(0.2, wrap.clientWidth / W);
-    const maxY = Math.max(H, ...pts.map((p) => p.y + 80), ...clks.map((c) => c.y + 80));
-    const fullH = Math.min(2200, maxY);
-    wrap.style.height = `${fullH * scale}px`;
-    const f = document.createElement('iframe');
-    f.src = previewSrc(ui.rVariant, sc, replay.cat, replay.prog);
-    f.title = `${V[ui.rVariant]} preview`; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
-    f.style.cssText = `width:${W}px;height:${fullH}px;transform:scale(${scale})`;
-    const cv = document.createElement('canvas');
-    cv.width = W; cv.height = fullH;
-    const ctx = cv.getContext('2d');
-    if (pts.length) {
-      pts.forEach((p) => paintHeatDot(ctx, (p.xn / 1000) * W, p.y, 46, 0.16));
-    } else {
-      grids.forEach((g) => Object.entries(g.data.cells || {}).forEach(([k, n]) => {
-        const [cx, cy] = k.split(',').map(Number);
-        paintHeatDot(ctx, ((cx + 0.5) / 24) * W, (cy + 0.5) * 40, 52, Math.min(0.45, 0.1 + Number(n) * 0.08));
-      }));
-    }
-    clks.forEach((c) => {
-      const cx = (c.xn / 1000) * W;
-      ctx.beginPath(); ctx.arc(cx, c.y, 10, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(217,50,38,0.85)'; ctx.fill();
-      ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
-    });
-    wrap.append(f, cv);
-  }
-
   function drawBlueprint(ctx, W, H, screen, variant, title, subtitle, bannerText) {
-    // Background used when exporting a self-contained .webm video file.
     ctx.fillStyle = '#faf9f7'; ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#162a5b'; ctx.fillRect(0, 0, W, 56);
     ctx.fillStyle = '#fff'; ctx.font = '600 18px system-ui, sans-serif';
     ctx.fillText(`University Portal · ${V[variant]} · ${screenName(screen)}`, 24, 34);
     ctx.fillStyle = '#cdd6ec'; ctx.font = '400 14px system-ui, sans-serif';
-    ctx.fillText(title, W - Math.min(480, ctx.measureText(title).width + 24), 33);
-    // Faint layout wireframe matching the prototype page.
+    ctx.fillText(title, W - Math.min(460, ctx.measureText(title).width + 24), 33);
     ctx.strokeStyle = '#dadde4'; ctx.fillStyle = '#f0f2f7'; ctx.lineWidth = 1.5;
     if (screen === 'start') {
       ctx.fillRect(64, 110, 360, 44); ctx.fillRect(64, 170, 300, 18);
@@ -500,70 +392,133 @@
       for (let i = 0; i < 6; i++) { const y = 216 + i * 72; ctx.fillRect(64, y, 1136, 56); ctx.strokeRect(64, y, 1136, 56); }
     } else {
       ctx.fillRect(64, 100, 740, 46); ctx.fillRect(64, 168, 740, 48); ctx.fillRect(64, 240, 740, 300); ctx.strokeRect(64, 240, 740, 300);
-      ctx.fillRect(860, 100, 340, 200); ctx.strokeRect(860, 100, 340, 200);
-      ctx.fillStyle = '#162a5b'; ctx.fillRect(888, 176, 284, 44);
-      ctx.fillStyle = '#fff'; ctx.font = '600 16px system-ui, sans-serif'; ctx.fillText('Apply now', 988, 204);
+      ctx.fillRect(860, 100, 340, 220); ctx.strokeRect(860, 100, 340, 220);
+      ctx.fillStyle = '#162a5b'; ctx.fillRect(888, 168, 284, 42);
+      ctx.fillStyle = '#fff'; ctx.font = '600 15px system-ui, sans-serif'; ctx.fillText('Apply now', 990, 194);
+      ctx.strokeStyle = '#162a5b'; ctx.strokeRect(888, 222, 284, 42);
+      ctx.fillStyle = '#162a5b'; ctx.fillText('Submit enquiry', 974, 248);
     }
     if (bannerText) {
-      ctx.fillStyle = '#165934'; ctx.fillRect(360, 620, 560, 52);
+      ctx.fillStyle = '#165934'; ctx.fillRect(340, 620, 600, 50);
       ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui, sans-serif';
-      ctx.fillText(`✓ ${bannerText}`, 386, 652);
+      ctx.fillText(`✓ ${bannerText}`, 364, 651);
     }
     if (subtitle) {
-      ctx.fillStyle = 'rgba(15,25,51,0.82)'; ctx.fillRect(20, H - 46, 240, 30);
+      ctx.fillStyle = 'rgba(15,25,51,0.82)'; ctx.fillRect(20, H - 46, 220, 30);
       ctx.fillStyle = '#fff'; ctx.font = '600 14px ui-monospace, monospace';
       ctx.fillText(subtitle, 32, H - 26);
     }
   }
-
   function paintReplayFrame(ctx, W, H, replay, tNow, scrollY) {
     const upto = replay.path.filter((p) => p.t <= tNow);
     const activeScreen = upto.length ? upto[upto.length - 1].screen : (replay.path[0]?.screen || 'start');
-    // Heat accumulation for the current screen up to tNow.
-    upto.filter((p) => p.screen === activeScreen).forEach((p) => {
-      paintHeatDot(ctx, (p.xn / 1000) * W, p.y - scrollY, 34, 0.08);
-    });
-    // Recent fading trail.
+    upto.filter((p) => p.screen === activeScreen).forEach((p) => paintHeatDot(ctx, (p.xn / 1000) * W, p.y - scrollY, 34, 0.08));
     const trail = upto.filter((p) => p.screen === activeScreen && tNow - p.t < 2400).slice(-28);
     if (trail.length > 1) {
       ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
       for (let i = 1; i < trail.length; i++) {
-        const a = 1 - (tNow - trail[i].t) / 2400;
-        ctx.strokeStyle = `rgba(106,76,226,${Math.max(0.08, a * 0.85)})`;
-        ctx.beginPath();
-        ctx.moveTo((trail[i - 1].xn / 1000) * W, trail[i - 1].y - scrollY);
-        ctx.lineTo((trail[i].xn / 1000) * W, trail[i].y - scrollY);
-        ctx.stroke();
+        ctx.strokeStyle = `rgba(106,76,226,${Math.max(0.08, (1 - (tNow - trail[i].t) / 2400) * 0.85)})`;
+        ctx.beginPath(); ctx.moveTo((trail[i - 1].xn / 1000) * W, trail[i - 1].y - scrollY); ctx.lineTo((trail[i].xn / 1000) * W, trail[i].y - scrollY); ctx.stroke();
       }
     }
-    // Click ripples within 900 ms.
     replay.clicks.filter((c) => c.t <= tNow && tNow - c.t < 900 && c.screen === activeScreen).forEach((c) => {
       const p = (tNow - c.t) / 900;
-      const cx = (c.xn / 1000) * W; const cy = c.y - scrollY;
       ctx.strokeStyle = `rgba(217,50,38,${1 - p})`; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(cx, cy, 8 + p * 34, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc((c.xn / 1000) * W, c.y - scrollY, 8 + p * 34, 0, Math.PI * 2); ctx.stroke();
     });
-    // Current pointer cursor arrow.
     if (upto.length) {
       const cur = upto[upto.length - 1];
-      const cx = (cur.xn / 1000) * W; const cy = cur.y - scrollY;
-      ctx.save(); ctx.translate(cx, cy);
+      ctx.save(); ctx.translate((cur.xn / 1000) * W, cur.y - scrollY);
       ctx.fillStyle = '#0f1933'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 22); ctx.lineTo(6, 17); ctx.lineTo(11, 25); ctx.lineTo(15, 23); ctx.lineTo(10, 15); ctx.lineTo(17, 14); ctx.closePath();
       ctx.fill(); ctx.stroke(); ctx.restore();
     }
-    return activeScreen;
+  }
+  async function renderHeatmapPngBytes(s, v, replay) {
+    const W = 1280; const H = 720;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const sc = replay.path[replay.path.length - 1]?.screen || 'start';
+    drawBlueprint(ctx, W, H, sc, v, `${s.participant_name} — Heatmap`, `${sessionPct(s)}% journey`);
+    replay.path.forEach((p) => paintHeatDot(ctx, (p.xn / 1000) * W, Math.min(H - 10, p.y), 42, 0.14));
+    replay.clicks.forEach((c) => { ctx.beginPath(); ctx.arc((c.xn / 1000) * W, Math.min(H - 10, c.y), 9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(217,50,38,0.85)'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke(); });
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  async function renderReplayWebmBytes(s, v, replay, onProgress) {
+    if (typeof MediaRecorder === 'undefined') return null;
+    const W = 1280; const H = 720;
+    const off = document.createElement('canvas'); off.width = W; off.height = H;
+    const octx = off.getContext('2d');
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const stream = off.captureStream(24);
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+    const done = new Promise((res) => { rec.onstop = res; });
+    rec.start();
+    const stepMs = 42;
+    const exportDur = Math.min(replay.duration, 18000);
+    const factor = replay.duration / exportDur;
+    for (let et = 0; et <= exportDur; et += stepMs) {
+      const vt = Math.min(replay.duration, et * factor);
+      const upto = replay.path.filter((p) => p.t <= vt);
+      const cur = upto[upto.length - 1] || replay.path[0] || { screen: 'start', y: 0 };
+      const sy = Math.max(0, Math.min(1080, cur.y - 360));
+      const ban = [...replay.banners].reverse().find((b) => b.t <= vt && vt - b.t < 4000);
+      drawBlueprint(octx, W, H, cur.screen, v, s.participant_name, `${mmss(vt)} / ${mmss(replay.duration)}`, ban?.text);
+      paintReplayFrame(octx, W, H, replay, vt, sy);
+      if (onProgress) onProgress(Math.round((et / exportDur) * 100));
+      await new Promise((r) => setTimeout(r, 12));
+    }
+    rec.stop();
+    await done;
+    return new Uint8Array(await new Blob(chunks, { type: mime || 'video/webm' }).arrayBuffer());
   }
 
-  function renderUserVideo(s, replay) {
+  function renderPersonReplay(s, v) {
+    const box = $('#person-replay');
+    if (!box) return;
+    const replay = buildReplayData(s, v);
+    const hasData = replay.path.length > 0 || replay.clicks.length > 0;
+    const opt = (o, cur) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    box.innerHTML = `<h3>Mouse movement video &amp; heatmap</h3>
+      <p class="hint">${replay.hasExact ? 'Recorded pointer trajectory, clicks, and thermal heatmap.' : hasData ? 'Reconstructed from recorded clicks/cells.' : 'No mouse movement recorded yet.'}</p>
+      <div class="controls">
+        <div class="field"><label for="r-mode">View</label><select id="r-mode">${opt({ video: 'Mouse movement video', heat: 'Heatmap overlay' }, ui.rMode)}</select></div>
+        ${ui.rMode === 'heat' ? `<div class="field"><label for="r-screen">Screen</label><select id="r-screen">${opt({ start: 'Starting page', results: 'Programme list', detail: 'Programme page' }, ui.rScreen)}</select></div>` : ''}
+      </div>
+      <div id="r-body"></div>
+      <p class="legend"><span>Low</span><span class="ramp thermal"></span><span>High</span><span>Thermal mouse activity intensity.</span></p>`;
+    $('#r-mode').onchange = (ev) => { ui.rMode = ev.target.value; renderPersonReplay(s, v); };
+    const rScr = $('#r-screen');
+    if (rScr) rScr.onchange = (ev) => { ui.rScreen = ev.target.value; renderPersonReplay(s, v); };
+    if (!hasData) { $('#r-body').innerHTML = '<p class="hint">No pointer data recorded for this participant.</p>'; return; }
+    if (ui.rMode === 'heat') {
+      const W = 1280; const H = 720; const sc = ui.rScreen;
+      const pts = replay.path.filter((p) => p.screen === sc);
+      const clks = replay.clicks.filter((c) => c.screen === sc);
+      $('#r-body').innerHTML = `<div class="user-heat" id="uheat"></div>`;
+      const wrap = $('#uheat'); const scale = Math.max(0.2, wrap.clientWidth / W);
+      const fullH = Math.min(2200, Math.max(H, ...pts.map((p) => p.y + 80), ...clks.map((c) => c.y + 80)));
+      wrap.style.height = `${fullH * scale}px`;
+      const f = document.createElement('iframe');
+      f.src = previewSrc(v, sc, replay.cat, replay.prog); f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
+      f.style.cssText = `width:${W}px;height:${fullH}px;transform:scale(${scale})`;
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = fullH;
+      const ctx = cv.getContext('2d');
+      pts.forEach((p) => paintHeatDot(ctx, (p.xn / 1000) * W, p.y, 46, 0.16));
+      clks.forEach((c) => { ctx.beginPath(); ctx.arc((c.xn / 1000) * W, c.y, 10, 0, Math.PI * 2); ctx.fillStyle = 'rgba(217,50,38,0.85)'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke(); });
+      wrap.append(f, cv);
+      return;
+    }
     const W = 1280; const H = 720;
-    const host = $('#r-body');
-    host.innerHTML = `<div class="replay-stage" id="rstage"><iframe id="rframe" tabindex="-1" aria-hidden="true"></iframe><canvas id="rcanvas" width="${W}" height="${H}"></canvas><div class="replay-hud"><span class="dot"></span><span id="rhud">Starting page</span></div></div>
+    $('#r-body').innerHTML = `<div class="replay-stage" id="rstage"><iframe id="rframe" tabindex="-1" aria-hidden="true"></iframe><canvas id="rcanvas" width="${W}" height="${H}"></canvas><div class="replay-hud"><span class="dot"></span><span id="rhud">Starting page</span></div></div>
       <div class="replay-bar">
         <button class="btn primary" type="button" id="rplay">Play</button>
         <input type="range" id="rseek" min="0" max="${replay.duration}" value="0" aria-label="Replay timeline">
         <span class="replay-time" id="rtime">00:00 / ${mmss(replay.duration)}</span>
-        <select id="rspeed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <select id="rspeed" aria-label="Speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
         <button class="btn" type="button" id="rdl">Download video (.webm)</button>
         <span class="hint" id="rstatus" role="status"></span>
       </div>`;
@@ -571,196 +526,128 @@
     const playBtn = $('#rplay'); const seek = $('#rseek'); const timeEl = $('#rtime'); const speedEl = $('#rspeed'); const hud = $('#rhud'); const dlBtn = $('#rdl'); const stEl = $('#rstatus');
     const scale = Math.max(0.2, stage.clientWidth / W);
     let shownScreen = null; let raf = null; let playing = false; let tNow = 0; let lastTick = 0;
-    const setIframe = (sc, scrollY) => {
-      if (sc !== shownScreen) { shownScreen = sc; frame.src = previewSrc(ui.rVariant, sc, replay.cat, replay.prog); }
-      frame.style.cssText = `width:${W}px;height:1800px;transform:translateY(${-scrollY * scale}px) scale(${scale})`;
-    };
     const drawAt = (t) => {
       tNow = Math.min(replay.duration, Math.max(0, t));
       const upto = replay.path.filter((p) => p.t <= tNow);
       const cur = upto[upto.length - 1] || replay.path[0] || { screen: 'start', y: 0 };
-      const scrollY = Math.max(0, Math.min(1080, cur.y - 360));
-      setIframe(cur.screen, scrollY);
+      const sy = Math.max(0, Math.min(1080, cur.y - 360));
+      if (cur.screen !== shownScreen) { shownScreen = cur.screen; frame.src = previewSrc(v, cur.screen, replay.cat, replay.prog); }
+      frame.style.cssText = `width:${W}px;height:1800px;transform:translateY(${-sy * scale}px) scale(${scale})`;
       ctx.clearRect(0, 0, W, H);
-      paintReplayFrame(ctx, W, H, replay, tNow, scrollY);
+      paintReplayFrame(ctx, W, H, replay, tNow, sy);
       const ban = [...replay.banners].reverse().find((b) => b.t <= tNow && tNow - b.t < 4000);
-      if (ban) {
-        ctx.fillStyle = '#165934'; ctx.fillRect(340, H - 72, 600, 48);
-        ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui, sans-serif';
-        ctx.fillText(`✓ ${ban.text}`, 364, H - 42);
-      }
+      if (ban) { ctx.fillStyle = '#165934'; ctx.fillRect(340, H - 72, 600, 48); ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui, sans-serif'; ctx.fillText(`✓ ${ban.text}`, 364, H - 42); }
       hud.textContent = `${screenName(cur.screen)} · ${mmss(tNow)}`;
       seek.value = Math.round(tNow);
       timeEl.textContent = `${mmss(tNow)} / ${mmss(replay.duration)}`;
     };
     const stop = () => { playing = false; if (raf) { cancelAnimationFrame(raf); raf = null; } playBtn.textContent = 'Play'; };
     replayStop = stop;
-    const tick = (now) => {
-      if (!playing) return;
-      tNow += (now - lastTick) * Number(speedEl.value || 1);
-      lastTick = now;
-      drawAt(tNow);
-      if (tNow >= replay.duration) { stop(); return; }
-      raf = requestAnimationFrame(tick);
-    };
-    playBtn.onclick = () => {
-      if (playing) { stop(); return; }
-      if (tNow >= replay.duration) tNow = 0;
-      playing = true; lastTick = performance.now(); playBtn.textContent = 'Pause';
-      raf = requestAnimationFrame(tick);
-    };
+    const tick = (now) => { if (!playing) return; tNow += (now - lastTick) * Number(speedEl.value || 1); lastTick = now; drawAt(tNow); if (tNow >= replay.duration) { stop(); return; } raf = requestAnimationFrame(tick); };
+    playBtn.onclick = () => { if (playing) { stop(); return; } if (tNow >= replay.duration) tNow = 0; playing = true; lastTick = performance.now(); playBtn.textContent = 'Pause'; raf = requestAnimationFrame(tick); };
     seek.oninput = () => { stop(); drawAt(Number(seek.value)); };
     drawAt(0);
-
     dlBtn.onclick = async () => {
-      if (typeof MediaRecorder === 'undefined') { stEl.textContent = 'Video recording is not supported in this browser.'; return; }
       dlBtn.disabled = true; stop();
-      const off = document.createElement('canvas'); off.width = W; off.height = H;
-      const octx = off.getContext('2d');
-      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
-      const stream = off.captureStream(24);
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      const chunks = [];
-      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
-      const done = new Promise((res) => { rec.onstop = res; });
-      rec.start();
-      const stepMs = 42;
-      const exportDur = Math.min(replay.duration, 25000); // keep export fast (~real-time capped)
-      const factor = replay.duration / exportDur;
-      for (let et = 0; et <= exportDur; et += stepMs) {
-        const vt = Math.min(replay.duration, et * factor);
-        const upto = replay.path.filter((p) => p.t <= vt);
-        const cur = upto[upto.length - 1] || replay.path[0] || { screen: 'start', y: 0 };
-        const sy = Math.max(0, Math.min(1080, cur.y - 360));
-        const ban = [...replay.banners].reverse().find((b) => b.t <= vt && vt - b.t < 4000);
-        drawBlueprint(octx, W, H, cur.screen, ui.rVariant, `${s.participant_name}`, `${mmss(vt)} / ${mmss(replay.duration)}`, ban?.text);
-        paintReplayFrame(octx, W, H, replay, vt, sy);
-        stEl.textContent = `Recording video ${Math.round((et / exportDur) * 100)}%…`;
-        await new Promise((r) => setTimeout(r, 16));
-      }
-      rec.stop();
-      await done;
-      const url = URL.createObjectURL(new Blob(chunks, { type: mime || 'video/webm' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${s.participant_name.replace(/[^\w-]+/g, '-').toLowerCase() || 'user'}-${ui.rVariant}-mouse-replay.webm`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      const bytes = await renderReplayWebmBytes(s, v, replay, (p) => { stEl.textContent = `Recording ${p}%…`; });
+      if (bytes) { downloadBlob(`${slug(s.participant_name)}-${V_SHORT[v].toLowerCase().replace(/\s+/g, '')}-mouse-replay.webm`, new Blob([bytes], { type: 'video/webm' })); stEl.textContent = 'Video downloaded.'; }
+      else stEl.textContent = 'Video export is not supported in this browser.';
       dlBtn.disabled = false;
-      stEl.textContent = 'Video downloaded.';
     };
   }
-  function timeline(s) {
-    let prev = null;
-    return `<div class="timeline" tabindex="0" role="region" aria-label="Interaction timeline"><table><thead><tr><th scope="col">Time</th><th scope="col">Since last</th><th scope="col">Prototype</th><th scope="col">Task</th><th scope="col">Event</th></tr></thead><tbody>${s.events.filter(readable).map((e) => {
-      const t = new Date(e.ts); const gap = prev === null ? '' : dur(t - prev); prev = t;
-      return `<tr><td>${t.toLocaleTimeString()}</td><td>${gap}</td><td>${V[e.variant]}</td><td>${e.task ? data.study.tasks.findIndex((x) => x.id === e.task) + 1 : ''}</td><td>${esc(describe(e))}</td></tr>`;
-    }).join('')}</tbody></table></div>`;
+
+  /* ---------- ZIP archive export (all filtered or single participant) ---------- */
+  const csvCell = (val) => { let s = val === null || val === undefined ? '' : String(val); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const toCsv = (rows) => '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  function summaryCsv(sessions) {
+    const rows = [['session_id', 'participant_name', 'type', 'desired_course', 'status', 'journey_pct', 'dropoff_step', 'time_s', 'backtracks', 'dead_clicks', 'category_switches', 'submitted', 'started_at']];
+    for (const s of sessions) {
+      const v = primaryVariant(s); const d = dropoffInfo(s, v); const fr = frictionSignals(s, v);
+      const t = sessionDurationMs(s, v);
+      const sub = submittedList(s).map((a) => `${a.kind}: ${a.label}${a.ref ? ` [${a.ref}]` : ''}`).join('; ');
+      rows.push([s.session_id, s.participant_name, V[v], s.desired_course || '', d.type, `${d.pct}%`, d.done ? '' : d.step, t ? (t / 1000).toFixed(1) : '', fr.backs, fr.dead, fr.switches, sub, s.created_at]);
+    }
+    return toCsv(rows);
+  }
+  function eventsCsvFor(sessions) {
+    const rows = [['session_id', 'participant_name', 'timestamp', 'type', 'event', 'details']];
+    for (const s of sessions) for (const e of s.events) rows.push([s.session_id, s.participant_name, e.ts, V[e.variant], e.type, JSON.stringify(e.data)]);
+    return toCsv(rows);
+  }
+  function participantReportTxt(s) {
+    const v = primaryVariant(s); const d = dropoffInfo(s, v); const fr = frictionSignals(s, v);
+    const sub = submittedList(s).map((a) => `  - ${a.kind}: ${a.label}${a.ref ? ` (${a.ref})` : ''}`).join('\n') || '  None';
+    const path = s.events.filter((e) => e.variant === v && NAVTYPES.has(e.type)).map((e) => `  -> ${describe(e)}`).join('\n') || '  No selections';
+    return [
+      `Participant: ${s.participant_name}`,
+      `Session ID: ${s.session_id}`,
+      `Prototype: ${V[v]}`,
+      `Desired course: ${s.desired_course || 'Not entered'}`,
+      `Status: ${d.done ? `Completed — ${d.type}` : d.type}`,
+      `Journey completed: ${d.pct}%`,
+      `Drop-off step: ${d.done ? 'None (100%)' : d.step}`,
+      `Time spent: ${dur(sessionDurationMs(s, v))}`,
+      `Started: ${when(s.created_at)}`,
+      `Friction: ${fr.items.length ? fr.items.join(', ') : 'None detected'}`,
+      `\nSubmissions:\n${sub}`,
+      `\nJourney path:\n${path}\n`
+    ].join('\n');
+  }
+  async function exportZip(sessions, filename) {
+    if (!window.CUZip) { alert('ZIP library failed to load.'); return; }
+    if (!sessions.length) { alert('No participants to export.'); return; }
+    const bar = $('#zip-status');
+    ui.zipping = true;
+    bar.hidden = false;
+    try {
+      const entries = [
+        { name: 'summary.csv', data: summaryCsv(sessions) },
+        { name: 'events.csv', data: eventsCsvFor(sessions) },
+        { name: 'study.json', data: JSON.stringify({ exported_at: new Date().toISOString(), filter: ui.filter, count: sessions.length, sessions }, null, 2) }
+      ];
+      for (let i = 0; i < sessions.length; i++) {
+        const s = sessions[i];
+        const v = primaryVariant(s);
+        const folder = `participants/${slug(s.participant_name)}-${s.session_id}`;
+        bar.textContent = `Building ZIP (${i + 1}/${sessions.length}): packaging ${s.participant_name}…`;
+        entries.push({ name: `${folder}/report.txt`, data: participantReportTxt(s) });
+        entries.push({ name: `${folder}/report.json`, data: JSON.stringify(s, null, 2) });
+        const replay = buildReplayData(s, v);
+        if (replay.path.length || replay.clicks.length) {
+          const png = await renderHeatmapPngBytes(s, v, replay);
+          entries.push({ name: `${folder}/heatmap.png`, data: png });
+          const webm = await renderReplayWebmBytes(s, v, replay, (p) => {
+            bar.textContent = `Building ZIP (${i + 1}/${sessions.length}): recording video for ${s.participant_name} (${p}%)…`;
+          });
+          if (webm) entries.push({ name: `${folder}/mouse-replay.webm`, data: webm });
+        }
+      }
+      bar.textContent = 'Finalizing ZIP download…';
+      downloadBlob(filename, window.CUZip.create(entries));
+      bar.textContent = `ZIP downloaded (${sessions.length} participant${sessions.length === 1 ? '' : 's'} with reports, heatmaps, and videos).`;
+      setTimeout(() => { if (!ui.zipping) bar.hidden = true; }, 4500);
+    } finally {
+      ui.zipping = false;
+    }
   }
 
-  /* ---------- E. interaction map ---------- */
-  const WIDTH = { desktop: 1280, tablet: 820, mobile: 390 };
-  let mapRun = 0;
-  function events(type) {
-    return data.sessions.flatMap((s) => s.events.filter((e) => e.type === type && (ui.scope !== 'completed' || s.status === 'completed') && (ui.scope !== 'first' || s.test_order[0] === e.variant)));
-  }
-  function renderMap() {
-    const clicks = events('click').filter((e) => e.data.cell); const grids = events('pointer_grid');
-    const devices = ['desktop', 'tablet', 'mobile'].filter((d) => [...clicks, ...grids].some((e) => e.data.device === d));
-    if (!devices.includes(ui.device)) ui.device = devices[0] || 'desktop';
-    const opt = (o, cur) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${l}</option>`).join('');
-    $('#map').innerHTML = `<h2>Interaction map</h2><p class="hint">Aggregated interaction data from all included sessions and tasks, in 40-pixel cells. It shows where people clicked or moved, not why.</p>
-      <div class="controls">
-        <div class="field"><label for="m-screen">Screen</label><select id="m-screen">${opt({ start: 'Starting page', results: 'Programme list', detail: 'Programme page' }, ui.screen)}</select></div>
-        <div class="field"><label for="m-device">Screen size</label><select id="m-device">${opt({ desktop: 'Desktop', tablet: 'Tablet', mobile: 'Mobile' }, ui.device)}</select></div>
-        <div class="field"><label for="m-layer">Show</label><select id="m-layer">${opt({ clicks: 'Clicks and taps', pointer: 'Pointer presence (mouse only)' }, ui.layer)}</select></div></div>
-      <div class="maps">${VS.map((v) => `<div><h3>${key(v)} <span class="n" id="mn-${v}"></span></h3><div class="mapbox" id="mb-${v}"></div></div>`).join('')}</div>
-      <p class="legend"><span>Fewer</span><span class="ramp"></span><span>More</span><span>Each map is scaled to its own busiest cell.</span></p>
-      ${ui.screen === 'start' ? '' : '<p class="hint">The page behind the map is an example. Participants saw different programmes in the same layout.</p>'}
-      <div class="two" style="margin-top:28px">${VS.map((v) => used(v)).join('')}</div>`;
-    for (const k of ['screen', 'device', 'layer']) $(`#m-${k}`).onchange = (ev) => { ui[k] = ev.target.value; renderMap(); $(`#m-${k}`).focus(); };
-    const id = ++mapRun;
-    VS.forEach((v) => paint(v, clicks, grids, id));
-  }
-  function used(v) {
-    const c = new Map(); const hov = new Map();
-    events('click').filter((e) => e.variant === v && e.data.screen === ui.screen).forEach((e) => { const k = e.data.element || 'none'; c.set(k, (c.get(k) || 0) + 1); });
-    events('hover').filter((e) => e.variant === v).forEach((e) => { const h = hov.get(e.data.element) || [0, 0]; hov.set(e.data.element, [h[0] + e.data.ms, h[1] + 1]); });
-    const name = (k) => { const [a, ...b] = k.split(':'); const x = b.join(':');
-      if (k === 'none') return 'Nothing clickable'; if (a === 'back') return 'Back link'; if (a === 'home') return 'Site name';
-      if (a === 'nav') return `Menu: ${x}`; if (a === 'cta') return x === 'apply' ? 'Apply now' : 'Make an enquiry'; if (a === 'section') return `Tab: ${x}`;
-      if (a === 'programme') return data.study.programmes.find((p) => p.programme_id === x)?.short_name || x;
-      if (x === 'all') return 'Filter: All';
-      const l = [...data.study.subjects, ...data.study.levels].find((y) => y.id === x)?.label || x; return a === 'filter' ? `Filter: ${l}` : l; };
-    const top = [...c].sort((a, b) => b[1] - a[1]).slice(0, 8);
-    return `<div><h4>${key(v)}: most used controls on this screen</h4>${top.length ? `<table><thead><tr><th scope="col">Control</th><th scope="col">Clicks</th><th scope="col">Average hover</th></tr></thead><tbody>${top.map(([k, n]) => { const h = hov.get(k); return `<tr><td>${esc(name(k))}</td><td>${n}</td><td>${h ? `${dur(h[0] / h[1])} <span class="n">${h[1]} hover${h[1] === 1 ? '' : 's'}</span>` : '–'}</td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">No clicks recorded.</p>'}</div>`;
-  }
-  function paint(v, clicks, grids, id) {
-    const match = (e) => e.variant === v && e.data.screen === ui.screen && e.data.device === ui.device;
-    const cells = new Map(); let total = 0;
-    const add = (k, n) => { cells.set(k, (cells.get(k) || 0) + n); total += n; };
-    if (ui.layer === 'clicks') clicks.filter(match).forEach((e) => add(e.data.cell.join(','), 1));
-    else grids.filter(match).forEach((e) => Object.entries(e.data.cells).forEach(([k, n]) => add(k, Number(n) || 0)));
-    $(`#mn-${v}`).textContent = ui.layer === 'clicks' ? `${total} click${total === 1 ? '' : 's'}` : `${total} pointer sample${total === 1 ? '' : 's'}`;
-    const W = WIDTH[ui.device]; const box = $(`#mb-${v}`); const scale = box.clientWidth / W;
-    const count = (type, f) => { const c = new Map(); events(type).filter((e) => e.variant === v).forEach((e) => c.set(f(e), (c.get(f(e)) || 0) + 1)); return [...c].sort((a, b) => b[1] - a[1])[0]?.[0]; };
-    const q = new URLSearchParams({ preview: ui.screen });
-    if (ui.screen === 'results') { const p = count('category_selected', (e) => e.data.value); if (p) q.set('primary', p); }
-    if (ui.screen === 'detail') { const p = count('programme_selected', (e) => e.data.programme_id); if (p) q.set('programme', p); }
-    const f = document.createElement('iframe');
-    f.src = `${PAGE[v]}?${q}`; f.title = `${V[v]} screen, for reference`; f.tabIndex = -1; f.setAttribute('aria-hidden', 'true');
-    f.style.cssText = `width:${W}px;height:700px;transform:scale(${scale})`;
-    box.style.height = `${700 * scale}px`;
-    box.append(f);
-    const max = Math.max(1, ...cells.values()); const cw = W / 24;
-    const rows = Math.max(0, ...[...cells.keys()].map((k) => Number(k.split(',')[1]) + 1));
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `${V[v]}: ${total} interactions. The table below lists the most used controls.`);
-    svg.innerHTML = [...cells].map(([k, n]) => { const [x, y] = k.split(',').map(Number); return `<rect x="${x * cw + 1}" y="${y * 40 + 1}" width="${cw - 2}" height="38" fill="rgba(106,76,226,${0.15 + 0.7 * (n / max)})"><title>${n}</title></rect>`; }).join('');
-    box.append(svg);
-    const fit = (h) => { h = Math.min(Math.max(h, rows * 40, 500), 2400); f.style.height = `${h}px`; box.style.height = `${h * scale}px`; svg.setAttribute('viewBox', `0 0 ${W} ${h}`); };
-    fit(700);
-    f.onload = () => { let tries = 0; const wait = () => { if (id !== mapRun) return; const site = f.contentDocument?.querySelector('#site main'); if (site) fit(f.contentDocument.documentElement.scrollHeight); else if (tries++ < 40) setTimeout(wait, 50); }; wait(); };
-  }
-
-  /* ---------- F. conclusion ---------- */
-  function renderConclusion() {
-    const c = data.conclusion; const g = c.signals; const req = c.required;
-    const text = (s, fmt, word) => {
-      if (!s.n) return 'No completed sessions with this measure yet.';
-      const pair = `Subject-first ${fmt(s.subject)}, level-first ${fmt(s.level)}.`;
-      if (!c.enough) return `${pair} Too few sessions to say which is ${word}.`;
-      return s.lead === 'none' ? `${pair} No clear difference.` : `${pair} <strong>${V[s.lead]}</strong> was ${word} for ${s.toward} of ${s.n} participants.`;
-    };
-    const row = (q, a, n) => `<tr><th scope="row">${q}</th><td>${a}</td><td class="n">n = ${n}</td></tr>`;
-    const probs = (v) => (c.problems[v].length ? c.problems[v].map((p) => `${taskShort(p.task)} (${p.count} of ${p.n})`).join('; ') : 'None');
-    const rec = c.recommendation;
-    $('#conclusion').innerHTML = `<h2>What the comparison shows so far</h2>
-      <p class="hint">Completed sessions only, comparing each participant with themselves. n counts participants.</p>
-      <div class="scroll"><table><thead><tr><th scope="col">Question</th><th scope="col">Finding</th><th scope="col">Sample</th></tr></thead><tbody>
-      ${row('Which had better task completion?', text(g.completion, pct, 'higher'), g.completion.n)}
-      ${row('Which had lower navigation friction?<span class="kind">Inferred: unnecessary clicks per task, same tasks in both</span>', text(g.friction, num, 'lower'), g.friction.n)}
-      ${row('Which had faster discovery?<span class="kind">Time to reach the expected destination, tasks 1 to 3</span>', text(g.discovery, dur, 'faster'), g.discovery.n)}
-      ${row('Which received higher confidence?<span class="kind">Preference, kept separate from success</span>', text(g.confidence, num, 'higher'), g.confidence.n)}
-      ${row('Which tasks exposed problems?<span class="kind">Marked difficult or not completed, or abandoned</span>', c.completed ? `Subject-first: ${probs('subject')}.<br>Level-first: ${probs('level')}.` : 'No completed sessions yet.', c.completed)}
-      </tbody></table></div>
-      <div class="notice"><h3>Preliminary recommendation</h3>${!rec
-        ? `<p>Not enough data yet. This needs ${req.completed} completed sessions, with at least ${req.per_order} in each test order. So far there are ${c.completed}: ${c.per_order.subject} subject-first and ${c.per_order.level} level-first.</p>`
-        : rec.result === 'inconclusive'
-          ? `<p><strong>No clear winner.</strong> Subject-first leads on ${rec.leads.subject} of 4 measures and level-first on ${rec.leads.level}. A recommendation needs a lead on at least ${req.leads}, without worse task completion.</p>`
-          : `<p><strong>${V[rec.result]} looks stronger with these participants.</strong> It leads on ${rec.leads[rec.result]} of 4 measures and does not have worse task completion. Treat this as a prompt for discussion, and check it against your own observations and more participants.</p>`}</div>`;
-  }
-
-  /* ---------- notes and clearing ---------- */
-  $('.notes').onsubmit = async (ev) => {
-    ev.preventDefault();
-    try { await api('/api/notes', 'PUT', { observations: $('#n-obs').value, conclusions: $('#n-con').value }); $('#n-status').textContent = 'Notes saved.'; } catch (e) { $('#n-status').textContent = e.status ? e.message : 'Not saved: the server is not responding.'; }
+  /* ---------- header actions & clear ---------- */
+  $('#dl-zip').onclick = () => {
+    const shown = filteredSessions();
+    const tag = ui.filter === 'all' ? 'all' : ui.filter === 'subject' ? 'type1' : 'type2';
+    exportZip(shown, `usability-results-${tag}-${new Date().toISOString().slice(0, 10)}.zip`);
   };
-  $('.notes').oninput = () => { $('#n-status').textContent = 'Unsaved changes.'; };
+  $('#dl-pdf').onclick = () => {
+    const prev = document.title;
+    const who = ui.person && data?.sessions.find((s) => s.session_id === ui.person);
+    document.title = who ? `${slug(who.participant_name)}-usability-report` : `usability-results-${new Date().toISOString().slice(0, 10)}`;
+    window.print();
+    setTimeout(() => { document.title = prev; }, 500);
+  };
   $('#del').oninput = () => { $('.clear button').disabled = $('#del').value !== 'DELETE'; };
   $('.clear').onsubmit = async (ev) => {
     ev.preventDefault();
-    try { const r = await api('/api/results/clear', 'POST', { confirm: $('#del').value }); $('#del').value = ''; $('.clear button').disabled = true; notesLoaded = false; await load(); $('#del-status').textContent = `${r.removed} session${r.removed === 1 ? '' : 's'} deleted.`; } catch (e) { $('#del-status').textContent = e.message; }
+    try { const r = await api('/api/results/clear', 'POST', { confirm: $('#del').value }); $('#del').value = ''; $('.clear button').disabled = true; ui.person = null; await load(); $('#del-status').textContent = `${r.removed} session${r.removed === 1 ? '' : 's'} deleted.`; } catch (e) { $('#del-status').textContent = e.message; }
   };
 
   load().catch(() => { $('#offline').hidden = false; });
