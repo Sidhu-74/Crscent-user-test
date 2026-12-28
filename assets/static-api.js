@@ -18,6 +18,54 @@
   const INDEPENDENT = ['yes', 'no'];
   const VARIANTS = ['subject', 'level'];
   const origFetch = window.fetch.bind(window);
+  const FB_URL = (window.CU_FIREBASE_URL || '').trim().replace(/\/+$/, '');
+  const USE_CLOUD = /^https:\/\/[^/]+/i.test(FB_URL);
+
+  async function fbReq(path, method = 'GET', body) {
+    const res = await origFetch(`${FB_URL}/${path}.json`, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+    if (!res.ok) throw new HttpError(res.status, `Cloud DB error (${res.status}). Check Firebase database rules.`);
+    return res.json();
+  }
+  function normalizeSession(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const evs = Array.isArray(raw.events) ? raw.events : (raw.events && typeof raw.events === 'object' ? Object.values(raw.events) : []);
+    const variants = raw.variants || { subject: newVariant(), level: newVariant() };
+    for (const v of VARIANTS) {
+      variants[v] = { ...newVariant(), ...(variants[v] || {}) };
+      variants[v].tasks = variants[v].tasks || {};
+    }
+    return {
+      ...raw,
+      test_order: Array.isArray(raw.test_order) ? raw.test_order : Object.values(raw.test_order || ['subject']),
+      variants,
+      events: evs.filter(Boolean)
+    };
+  }
+  async function fbLoadSessions() {
+    const raw = await fbReq('sessions');
+    if (!raw || typeof raw !== 'object') return [];
+    return Object.values(raw).map(normalizeSession).filter(Boolean);
+  }
+  async function fbLoadSession(sid) {
+    const raw = await fbReq(`sessions/${encodeURIComponent(sid)}`);
+    return normalizeSession(raw);
+  }
+  async function fbBumpRev() {
+    const rev = Date.now();
+    await fbReq('meta', 'PATCH', { revision: rev }).catch(() => {});
+    return rev;
+  }
+  async function fbSaveSessionObj(s) {
+    const eventMap = {};
+    for (const e of (s.events || [])) if (e && e.id) eventMap[e.id] = e;
+    const payload = { ...s, events: eventMap };
+    await fbReq(`sessions/${encodeURIComponent(s.session_id)}`, 'PUT', payload);
+    await fbBumpRev();
+  }
 
   const emptyDb = () => ({ schema_version: 1, revision: 1, sessions: [], notes: { observations: '', conclusions: '', updated_at: null } });
   const loadDb = () => {
@@ -243,8 +291,9 @@
     let m;
 
     if (key === 'GET /api/study') {
+      const sessions = USE_CLOUD ? await fbLoadSessions().catch(() => db.sessions) : db.sessions;
       const n = { subject: 0, level: 0 };
-      db.sessions.forEach((s) => n[s.test_order[0]]++);
+      sessions.forEach((s) => n[s.test_order[0]]++);
       return jsonRes(200, {
         levels: study.programmeData.levels,
         subjects: study.programmeData.subjects,
@@ -255,10 +304,55 @@
     }
     if (key === 'POST /api/sessions') {
       const { session, created } = createSession(db, body);
+      if (USE_CLOUD) {
+        if (created) await fbSaveSessionObj(session);
+        return jsonRes(created ? 201 : 200, progress(session, study));
+      }
       if (created) saveDb(db);
       return jsonRes(created ? 201 : 200, progress(session, study));
     }
     if ((m = /^\/api\/sessions\/([\w-]+)(?:\/(progress|events|outcome))?$/.exec(p))) {
+      if (USE_CLOUD) {
+        const s = await fbLoadSession(m[1]);
+        if (!s) throw new HttpError(404, 'This session no longer exists.');
+        if (method === 'GET' && m[2] === 'progress') return jsonRes(200, progress(s, study));
+        if (method === 'POST' && m[2] === 'events') {
+          if (!Array.isArray(body.events) || body.events.length > 500) throw new HttpError(400, 'Send up to 500 events.');
+          const known = new Set(s.events.map((e) => e.id));
+          const patch = {};
+          let stored = 0; let rejected = 0; let duplicates = 0;
+          for (const raw of body.events) {
+            const e = cleanEvent(raw, study);
+            if (!e) { rejected++; continue; }
+            if (known.has(e.id)) { duplicates++; continue; }
+            known.add(e.id); s.events.push(e); applyEvent(s, e, study); patch[e.id] = e; stored++;
+          }
+          if (stored) {
+            s.updated_at = new Date().toISOString();
+            await fbReq(`sessions/${encodeURIComponent(m[1])}/events`, 'PATCH', patch);
+            await fbReq(`sessions/${encodeURIComponent(m[1])}`, 'PATCH', {
+              updated_at: s.updated_at, status: s.status, completed_at: s.completed_at, left_at: s.left_at, variants: s.variants
+            });
+            await fbBumpRev();
+          }
+          return jsonRes(200, { stored, duplicates, rejected });
+        }
+        if (method === 'POST' && m[2] === 'outcome') {
+          const t = VARIANTS.includes(body.variant) && s.variants[body.variant].tasks[body.task];
+          if (!t || !t.finished_at) throw new HttpError(400, 'That task has not been finished.');
+          if (!OUTCOMES.includes(body.outcome)) throw new HttpError(400, 'Choose an outcome.');
+          setOutcome(t, body, 'after_test', new Date().toISOString());
+          await fbReq(`sessions/${encodeURIComponent(m[1])}`, 'PATCH', { variants: s.variants, updated_at: new Date().toISOString() });
+          await fbBumpRev();
+          return jsonRes(200, { ok: true });
+        }
+        if (method === 'DELETE' && !m[2]) {
+          await fbReq(`sessions/${encodeURIComponent(m[1])}`, 'DELETE');
+          await fbBumpRev();
+          return jsonRes(200, { ok: true });
+        }
+        throw new HttpError(405, 'Not allowed.');
+      }
       const s = db.sessions.find((x) => x.session_id === m[1]);
       if (!s) throw new HttpError(404, 'This session no longer exists.');
       if (method === 'GET' && m[2] === 'progress') return jsonRes(200, progress(s, study));
@@ -289,13 +383,22 @@
       return jsonRes(200, { ok: true });
     }
     if (p === '/api/results' || p.startsWith('/api/results/') || p === '/api/notes') {
-      if (key === 'GET /api/results/revision') return jsonRes(200, { revision: db.revision });
+      if (key === 'GET /api/results/revision') {
+        if (USE_CLOUD) {
+          const rev = await fbReq('meta/revision');
+          return jsonRes(200, { revision: rev || 1 });
+        }
+        return jsonRes(200, { revision: db.revision });
+      }
       if (key === 'GET /api/results') {
         const scope = ['all', 'completed', 'first'].includes(url.searchParams.get('scope')) ? url.searchParams.get('scope') : 'all';
+        const sessions = USE_CLOUD ? await fbLoadSessions() : db.sessions;
+        const rev = USE_CLOUD ? ((await fbReq('meta/revision')) || 1) : db.revision;
+        const notes = USE_CLOUD ? ((await fbReq('notes')) || db.notes) : db.notes;
         return jsonRes(200, {
-          revision: db.revision,
-          ...window.CUMetrics.report(db.sessions, study, scope),
-          notes: db.notes,
+          revision: rev,
+          ...window.CUMetrics.report(sessions, study, scope),
+          notes,
           study: {
             tasks: study.tasks.map(({ id, short, text: t, min_clicks, discovery }) => ({ id, short, text: t, min_clicks, discovery })),
             levels: study.programmeData.levels,
@@ -305,12 +408,23 @@
         });
       }
       if (key === 'PUT /api/notes') {
-        db.notes = { observations: String(body.observations ?? '').slice(0, 20000), conclusions: String(body.conclusions ?? '').slice(0, 20000), updated_at: new Date().toISOString() };
+        const nextNotes = { observations: String(body.observations ?? '').slice(0, 20000), conclusions: String(body.conclusions ?? '').slice(0, 20000), updated_at: new Date().toISOString() };
+        if (USE_CLOUD) { await fbReq('notes', 'PUT', nextNotes); await fbBumpRev(); return jsonRes(200, nextNotes); }
+        db.notes = nextNotes;
         saveDb(db);
         return jsonRes(200, db.notes);
       }
       if (key === 'POST /api/results/import') {
         const list = Array.isArray(body.sessions) ? body.sessions : [];
+        if (USE_CLOUD) {
+          const existing = new Set((await fbLoadSessions()).map((x) => x.session_id));
+          let added = 0;
+          for (const s of list) {
+            if (!s || typeof s !== 'object' || !s.session_id || !Array.isArray(s.events)) continue;
+            if (!existing.has(s.session_id)) { await fbSaveSessionObj(s); existing.add(s.session_id); added++; }
+          }
+          return jsonRes(200, { added, total: existing.size });
+        }
         let added = 0;
         for (const s of list) {
           if (!s || typeof s !== 'object' || !s.session_id || !Array.isArray(s.events)) continue;
@@ -321,6 +435,12 @@
       }
       if (key === 'POST /api/results/clear') {
         if (body.confirm !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm.');
+        if (USE_CLOUD) {
+          const count = (await fbLoadSessions()).length;
+          await fbReq('sessions', 'DELETE');
+          await fbBumpRev();
+          return jsonRes(200, { removed: count });
+        }
         const removed = db.sessions.length;
         const fresh = emptyDb();
         fresh.revision = (db.revision || 0) + 1;
@@ -357,26 +477,31 @@
     if (!a) return;
     ev.preventDefault();
     const study = await loadStudy();
-    const db = loadDb();
+    const db = USE_CLOUD
+      ? { ...loadDb(), sessions: await fbLoadSessions(), notes: (await fbReq('notes').catch(() => null)) || loadDb().notes }
+      : loadDb();
     const stamp = new Date().toISOString().slice(0, 10);
     const href = a.getAttribute('href');
-    if (href === '/api/export.csv') download(`crescent-tasks-${stamp}.csv`, 'text/csv; charset=utf-8', buildTasksCsv(db, study));
-    else if (href === '/api/export-events.csv') download(`crescent-events-${stamp}.csv`, 'text/csv; charset=utf-8', buildEventsCsv(db));
+    if (href === '/api/export.csv') download(`usability-tasks-${stamp}.csv`, 'text/csv; charset=utf-8', buildTasksCsv(db, study));
+    else if (href === '/api/export-events.csv') download(`usability-events-${stamp}.csv`, 'text/csv; charset=utf-8', buildEventsCsv(db));
     else if (href === '/api/export.json') {
       const sessions = db.sessions.map((s) => ({ ...s, metrics: window.CUMetrics.sessionMetrics(s, study, Date.now()) }));
-      download(`crescent-study-${stamp}.json`, 'application/json; charset=utf-8', JSON.stringify({ exported_at: new Date().toISOString(), ...db, sessions }, null, 2));
+      download(`usability-study-${stamp}.json`, 'application/json; charset=utf-8', JSON.stringify({ exported_at: new Date().toISOString(), ...db, sessions }, null, 2));
     }
   });
 
-  /* Subtle notice in the results dashboard that GitHub Pages mode stores data per browser. */
+  /* Subtle sync status notice in the results dashboard (GitHub Pages mode). */
   document.addEventListener('DOMContentLoaded', () => {
     const dash = document.getElementById('dash');
     if (!dash) return;
     const note = document.createElement('p');
     note.className = 'hint';
-    note.style.cssText = 'max-width:1120px;margin:12px auto 0;padding:0 24px;';
-    note.textContent = 'Static hosting mode (GitHub Pages): sessions are saved locally in this browser only. Export JSON/CSV to combine data across devices.';
-    const nav = dash.querySelector('nav.jump');
-    if (nav) nav.insertAdjacentElement('afterend', note);
+    note.style.cssText = 'max-width:1160px;margin:10px auto 0;padding:0 24px;font-weight:600;';
+    note.style.color = USE_CLOUD ? '#165934' : '#8c3f08';
+    note.textContent = USE_CLOUD
+      ? '● Live cloud sync active — results from all participants and devices update automatically.'
+      : '⚠ Not connected to a cloud database yet — sessions only save on each user’s own browser. Set window.CU_FIREBASE_URL in assets/cloud-config.js to sync all users live.';
+    const main = dash.querySelector('main');
+    if (main) dash.insertBefore(note, main);
   });
 })();

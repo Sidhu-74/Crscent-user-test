@@ -29,7 +29,7 @@ jobs:
           cp data/programmes.json data/tasks.json _site/data/
           cp lib/metrics.js _site/lib/
           touch _site/.nojekyll
-          INJECT='<script>window.CU_STATIC=true;window.module={exports:{}}</script><script src="lib/metrics.js"></script><script>window.CUMetrics=window.module.exports;delete window.module</script><script src="assets/static-api.js"></script>'
+          INJECT='<script>window.CU_STATIC=true;window.module={exports:{}}</script><script src="lib/metrics.js"></script><script>window.CUMetrics=window.module.exports;delete window.module</script><script src="assets/cloud-config.js"></script><script src="assets/static-api.js"></script>'
           for page in subject-first.html level-first.html results.html; do
             sed "s|<script src=\"assets/tracker.js\"></script>|${INJECT}<script src=\"assets/tracker.js\"></script>|; s|<script src=\"assets/results.js\"></script>|${INJECT}<script src=\"assets/results.js\"></script>|" "$page" > "_site/$page"
           done
