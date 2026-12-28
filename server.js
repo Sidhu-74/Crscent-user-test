@@ -293,7 +293,6 @@ async function route(req, res) {
       if (rejected) console.warn(`  ${rejected} event(s) rejected for ${s.session_id}: not a valid event.`);
       return send(res, 200, { stored, duplicates, rejected });
     }
-    requireResearcher(req);
     if (req.method === 'POST' && m[2] === 'outcome') {
       const b = await readBody(req);
       const t = VARIANTS.includes(b.variant) && s.variants[b.variant].tasks[b.task];
@@ -327,7 +326,6 @@ async function route(req, res) {
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'cu_researcher=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
   }
   if (p === '/api/results' || p.startsWith('/api/results/') || p.startsWith('/api/export') || p === '/api/notes') {
-    requireResearcher(req);
     const stamp = new Date().toISOString().slice(0, 10);
     const file = (name, type, body) => send(res, 200, body, { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${name}"` });
     if (key === 'GET /api/results/revision') return send(res, 200, { revision });

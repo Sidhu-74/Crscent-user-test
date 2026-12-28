@@ -41,7 +41,7 @@
   const clock = (msTotal) => { const s = Math.round(msTotal / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
   /* ================= registration ================= */
-  const studyTop = (withResults) => `<header class="study-top"><div class="wrap"><span class="wordmark">Crescent University</span>${withResults ? '<a class="btn" href="results.html" target="_blank" rel="noopener">View Test Results</a>' : ''}</div></header>`;
+  const studyTop = () => `<header class="study-top"><div class="wrap"><span class="wordmark">Crescent University</span></div></header>`;
 
   async function registration(message = '') {
     session = null;

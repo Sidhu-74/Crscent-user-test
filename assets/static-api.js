@@ -250,7 +250,6 @@
       if (!s) throw new HttpError(404, 'This session no longer exists.');
       if (method === 'GET' && m[2] === 'progress') return jsonRes(200, progress(s, study));
       if (method === 'POST' && m[2] === 'events') return jsonRes(200, ingestEvents(db, m[1], body.events, study));
-      if (!isAuthed()) throw new HttpError(401, 'Enter the researcher passcode.');
       if (method === 'POST' && m[2] === 'outcome') {
         const t = VARIANTS.includes(body.variant) && s.variants[body.variant].tasks[body.task];
         if (!t || !t.finished_at) throw new HttpError(400, 'That task has not been finished.');
@@ -277,7 +276,6 @@
       return jsonRes(200, { ok: true });
     }
     if (p === '/api/results' || p.startsWith('/api/results/') || p === '/api/notes') {
-      if (!isAuthed()) throw new HttpError(401, 'Enter the researcher passcode.');
       if (key === 'GET /api/results/revision') return jsonRes(200, { revision: db.revision });
       if (key === 'GET /api/results') {
         const scope = ['all', 'completed', 'first'].includes(url.searchParams.get('scope')) ? url.searchParams.get('scope') : 'all';
@@ -335,7 +333,6 @@
     const a = ev.target.closest('a[href^="/api/export"]');
     if (!a) return;
     ev.preventDefault();
-    if (!isAuthed()) return;
     const study = await loadStudy();
     const db = loadDb();
     const stamp = new Date().toISOString().slice(0, 10);

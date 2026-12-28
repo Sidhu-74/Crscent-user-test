@@ -21,37 +21,31 @@
   async function api(url, method = 'GET', body) {
     const res = await fetch(url, body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method });
     const out = await res.json().catch(() => ({}));
-    if (res.status === 401 && !url.endsWith('/login')) { showGate(); }
     if (!res.ok) throw Object.assign(new Error(out.error || 'Something went wrong.'), { status: res.status });
     return out;
   }
 
-  /* ---------- gate ---------- */
-  function showGate() { data = null; notesLoaded = false; $('#dash').hidden = true; $('#gate').hidden = false; $('#pass').focus(); }
-  $('#gate form').onsubmit = async (ev) => {
-    ev.preventDefault();
-    const e = $('#pass-e'); e.hidden = true;
-    try { await api('/api/researcher/login', 'POST', { passcode: $('#pass').value }); $('#pass').value = ''; await load(); } catch (err) { e.textContent = err.status ? err.message : 'The server is not responding. Check that it is running.'; e.hidden = false; }
-  };
-  $('#logout').onclick = async () => { try { await api('/api/researcher/logout', 'POST', {}); } finally { showGate(); } };
-
-  /* ---------- load and refresh ---------- */
+  /* ---------- load and live auto-refresh ---------- */
   async function load() {
     data = await api(`/api/results?scope=${ui.scope}`);
-    $('#gate').hidden = true; $('#dash').hidden = false; $('#offline').hidden = true;
+    $('#dash').hidden = false; $('#offline').hidden = true;
     $('#updated').textContent = `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`;
     if (!notesLoaded) { $('#n-obs').value = data.notes.observations; $('#n-con').value = data.notes.conclusions; notesLoaded = true; }
     render();
   }
-  setInterval(async () => {
-    if (!data || document.hidden) return;
+  async function checkUpdate(force = false) {
+    if (document.hidden && !force) return;
+    if (!data) { try { await load(); } catch { $('#offline').hidden = false; } return; }
     try {
       const { revision } = await api('/api/results/revision');
       $('#offline').hidden = true;
       // Wait while the researcher is choosing something, so a refresh does not reset it.
-      if (data && revision !== data.revision && !document.activeElement?.closest('.mark, select')) await load();
+      if ((force || revision !== data.revision) && !document.activeElement?.closest('.mark, select')) await load();
     } catch (e) { if (!e.status) $('#offline').hidden = false; }
-  }, 5000);
+  }
+  setInterval(() => checkUpdate(), 2000);
+  window.addEventListener('storage', (ev) => { if (ev.key === 'cu-static-db') checkUpdate(true); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(true); });
 
   function render() {
     renderSummary();
@@ -297,5 +291,5 @@
     try { const r = await api('/api/results/clear', 'POST', { confirm: $('#del').value }); $('#del').value = ''; $('.clear button').disabled = true; notesLoaded = false; await load(); $('#del-status').textContent = `${r.removed} session${r.removed === 1 ? '' : 's'} deleted.`; } catch (e) { $('#del-status').textContent = e.message; }
   };
 
-  load().catch((e) => { showGate(); if (!e.status) { $('#pass-e').textContent = 'The server is not responding. Start it with npm start.'; $('#pass-e').hidden = false; } });
+  load().catch(() => { $('#offline').hidden = false; });
 })();

@@ -34,24 +34,21 @@ function play(v, ms, extra, outcome = 'success', confidence = 4) {
 test.before(async () => { await new Promise((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${server.address().port}`; });
 test.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(process.env.DATA_DIR, { recursive: true }); });
 
-test('participants cannot see criteria, stored data or results', async () => {
+test('participants cannot see criteria or raw data files', async () => {
   const study = (await call('/api/study')).text;
   assert.ok(!/target|min_clicks/.test(study));
   for (const u of ['/data/sessions.json', '/data/tasks.json', '/server.js', '/assets/../data/sessions.json', '/assets/%2e%2e/data/tasks.json', '/package.json']) assert.equal((await call(u)).status, 404, u);
-  for (const u of ['/api/results', '/api/export.csv', '/api/export-events.csv', '/api/export.json']) assert.equal((await call(u)).status, 401, u);
 });
 test('consent and name are required', async () => {
   assert.equal((await call('/api/sessions', 'POST', { request_id: 'a', participant_name: 'X', first: 'subject', consent: false })).status, 400);
   assert.equal((await call('/api/sessions', 'POST', { request_id: 'a', participant_name: ' ', first: 'subject', consent: true })).status, 400);
 });
-test('wrong passcode is refused, right one opens an empty dashboard', async () => {
-  assert.equal((await call('/api/researcher/login', 'POST', { passcode: 'no' })).status, 401);
-  const ok = await call('/api/researcher/login', 'POST', { passcode: 'test-pass' });
-  cookie = ok.headers.get('set-cookie').split(';')[0];
-  const r = (await call('/api/results')).json;
-  assert.equal(r.summary.sessions, 0);
-  assert.equal(r.comparison.subject.completion.value, null);
-  assert.equal(r.conclusion.recommendation, null);
+test('results dashboard opens directly without a passcode', async () => {
+  const r = (await call('/api/results'));
+  assert.equal(r.status, 200);
+  assert.equal(r.json.summary.sessions, 0);
+  assert.equal(r.json.comparison.subject.completion.value, null);
+  assert.equal(r.json.conclusion.recommendation, null);
 });
 test('repeated submissions change nothing', async () => {
   const a = await start('subject', 'same'); const b = await start('subject', 'same');
