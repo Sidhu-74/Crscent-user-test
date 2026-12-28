@@ -50,6 +50,8 @@
 .site-top nav { display: flex; flex-wrap: wrap; gap: 0 28px; }
 .site-top nav button { background: none; border: 0; padding: 10px 0; min-height: 44px; font-weight: 500; }
 .site-top nav button:hover { color: var(--red); text-decoration: underline; text-underline-offset: 5px; }
+.site-top nav .stop-link { color: #9c2b23; font-weight: 600; border: 1px solid #d9b2ae; border-radius: 3px; padding: 6px 12px; min-height: 36px; margin-left: 8px; align-self: center; }
+.site-top nav .stop-link:hover { background: #fdf0ee; text-decoration: none; }
 .site-main { flex: 1; padding: 64px 0 96px; }
 .site-foot { background: var(--sunken); color: var(--ink-2); font-size: .9375rem; padding: 20px 0; }
 .site-main h1 { font-size: clamp(2.125rem, 1.4rem + 2.7vw, 3.375rem); }
@@ -103,10 +105,12 @@
 .modal-ref { background: var(--sunken); padding: 8px 14px; border-radius: 3px; font-weight: 600; }
 .modal-ref code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .04em; }
 .done-card { background: #fff; border: 1px solid var(--line-strong); border-top: 4px solid #2e7d4f; border-radius: 6px; padding: 40px 32px; display: grid; gap: 16px; justify-items: center; text-align: center; box-shadow: 0 12px 32px rgba(15, 25, 51, .08); }
+.done-card.stopped { border-top-color: #c2571a; }
 .done-card h1 { color: var(--navy); }
 .jbar-wrap { width: min(360px, 100%); display: flex; align-items: center; gap: 12px; }
 .jbar { flex: 1; height: 12px; background: var(--sunken); border-radius: 99px; overflow: hidden; border: 1px solid var(--line); }
 .jbar span { display: block; height: 100%; background: #2e7d4f; border-radius: 99px; }
+.jbar span.warn { background: #c2571a; }
 .jbar-wrap strong { font-variant-numeric: tabular-nums; color: #165934; }
 
 @media (min-width: 900px) {

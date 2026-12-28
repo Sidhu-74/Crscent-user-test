@@ -58,6 +58,14 @@
   class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
   const jsonRes = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 
+  const stripBrand = (s) => (typeof s === 'string' ? s.replace(/Crescent\s+/gi, '') : s);
+  const cleanProg = ({ detail_url, school_basis, ...x }) => ({
+    ...x,
+    official_name: stripBrand(x.official_name),
+    short_name: stripBrand(x.short_name),
+    official_school: stripBrand(x.official_school)
+  });
+
   function newVariant() {
     return { status: 'not_started', started_at: null, completed_at: null, confidence: null, tasks: {} };
   }
@@ -78,6 +86,7 @@
       request_id: request,
       participant_name: name,
       participant_id: text(body.participant_id, 40) || null,
+      desired_course: text(body.desired_course, 160) || null,
       test_order: single ? [body.first] : (body.first === 'subject' ? ['subject', 'level'] : ['level', 'subject']),
       consent: { given: true, at: now.toISOString() },
       created_at: now.toISOString(),
@@ -133,9 +142,10 @@
         break;
       }
       case 'variant_completed': {
-        const done = e.data?.how === 'applied' || study.tasks.every((x) => v.tasks[x.id]?.status === 'done');
+        const done = ['applied', 'enquired', 'stopped'].includes(e.data?.how) || study.tasks.every((x) => v.tasks[x.id]?.status === 'done');
         if (v.status !== 'completed' && done) {
           v.status = 'completed'; v.completed_at = e.ts;
+          v.completion_how = e.data?.how || 'completed';
           if (s.test_order.every((x) => s.variants[x].status === 'completed')) { s.status = 'completed'; s.completed_at = e.ts; }
         }
         break;
@@ -158,7 +168,7 @@
         total_ms: study.tasks.reduce((sum, t) => sum + (metrics[v][t.id]?.observed.duration_ms || 0), 0)
       };
     }
-    return { session_id: s.session_id, participant_name: s.participant_name, test_order: s.test_order, status: s.status, variants };
+    return { session_id: s.session_id, participant_name: s.participant_name, desired_course: s.desired_course || null, test_order: s.test_order, status: s.status, variants };
   }
   function ingestEvents(db, sid, events, study) {
     const s = db.sessions.find((x) => x.session_id === sid);
@@ -238,7 +248,7 @@
       return jsonRes(200, {
         levels: study.programmeData.levels,
         subjects: study.programmeData.subjects,
-        programmes: study.programmeData.programmes.map(({ detail_url, school_basis, ...x }) => x),
+        programmes: study.programmeData.programmes.map(cleanProg),
         tasks: study.tasks.map(({ id, text: t, start_programme }) => ({ id, text: t, start_programme })),
         suggested_first: n.level < n.subject ? 'level' : 'subject'
       });
@@ -290,7 +300,7 @@
             tasks: study.tasks.map(({ id, short, text: t, min_clicks, discovery }) => ({ id, short, text: t, min_clicks, discovery })),
             levels: study.programmeData.levels,
             subjects: study.programmeData.subjects,
-            programmes: study.programmeData.programmes.map(({ programme_id, official_name, short_name }) => ({ programme_id, official_name, short_name }))
+            programmes: study.programmeData.programmes.map(({ programme_id, official_name, short_name }) => ({ programme_id, official_name: stripBrand(official_name), short_name: stripBrand(short_name) }))
           }
         });
       }

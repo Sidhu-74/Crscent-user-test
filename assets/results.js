@@ -13,12 +13,24 @@
   const pct = (x) => (x === null ? '–' : `${Math.round(x * 100)}%`);
   function journeyPct(s, v) {
     const evs = s.events.filter((e) => e.variant === v);
-    if (s.variants[v]?.status === 'completed' || evs.some((e) => e.type === 'cta_clicked' && e.data?.value === 'apply')) return 100;
+    const how = s.variants[v]?.completion_how;
+    if (evs.some((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')) || how === 'applied' || how === 'enquired') return 100;
     if (evs.some((e) => e.type === 'programme_selected' || e.type === 'section_opened')) return 80;
     if (evs.some((e) => e.type === 'results_viewed' || e.type === 'filter_changed')) return 60;
     if (evs.some((e) => e.type === 'category_selected')) return 40;
     if (evs.some((e) => e.type === 'variant_started' || e.type === 'task_started') || s.variants[v]?.started_at) return 20;
     return 0;
+  }
+  function dropoffInfo(s, v) {
+    const evs = s.events.filter((e) => e.variant === v);
+    const cta = evs.find((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire'));
+    if (cta) return { done: true, type: cta.data.value === 'enquire' ? 'Enquiry submitted' : 'Application submitted', step: 'Completed (100%)', pct: 100 };
+    const left = [...evs].reverse().find((e) => e.type === 'session_left' || (e.type === 'task_finished' && (e.data?.how === 'stopped' || e.data?.how === 'gave_up')));
+    const pctVal = journeyPct(s, v);
+    const stepMap = { 0: 'Registration', 20: 'Starting page', 40: 'After choosing category', 60: 'Programme list / filters', 80: 'Programme page' };
+    const step = left?.data?.dropoff_step || stepMap[pctVal] || 'Starting page';
+    const stopped = !!left || s.variants[v]?.completion_how === 'stopped';
+    return { done: false, type: stopped ? 'Stopped early' : 'Incomplete', step, pct: pctVal };
   }
   function sessionJourneyPct(s) {
     const vs = s.test_order.length ? s.test_order : VS;
@@ -27,7 +39,7 @@
   const pdfBtn = $('#dl-pdf');
   if (pdfBtn) pdfBtn.onclick = () => {
     const prev = document.title;
-    document.title = `crescent-usability-results-${new Date().toISOString().slice(0, 10)}`;
+    document.title = `usability-results-${new Date().toISOString().slice(0, 10)}`;
     window.print();
     setTimeout(() => { document.title = prev; }, 500);
   };
@@ -77,7 +89,75 @@
         <p class="row" style="margin-top:16px"><a class="btn primary" href="subject-first.html">Open subject-first</a><a class="btn" href="level-first.html">Open level-first</a></p></div>`;
       return;
     }
-    renderCompare(); renderTasks(); renderPeople(); renderMap(); renderConclusion();
+    renderFunnel(); renderCompare(); renderTasks(); renderPeople(); renderMap(); renderConclusion();
+  }
+
+  /* ---------- A2. drop-off funnel & hardest steps ---------- */
+  function renderFunnel() {
+    const el = $('#funnel');
+    if (!el) return;
+    const all = data.sessions;
+    const n = all.length;
+    const steps = [
+      { label: 'Started test', minPct: 20 },
+      { label: 'Chose subject / level', minPct: 40 },
+      { label: 'Viewed programme list / filtered', minPct: 60 },
+      { label: 'Opened a programme page', minPct: 80 },
+      { label: 'Clicked Apply now / Submit enquiry', minPct: 100 }
+    ];
+    const counts = steps.map((st) => all.filter((s) => sessionJourneyPct(s) >= st.minPct).length);
+    let biggestDrop = { label: null, dropped: 0 };
+    const funnelRows = steps.map((st, idx) => {
+      const reached = counts[idx];
+      const prev = idx === 0 ? n : counts[idx - 1];
+      const dropped = Math.max(0, prev - reached);
+      if (dropped > biggestDrop.dropped) biggestDrop = { label: st.label, dropped };
+      const rPct = n ? Math.round((reached / n) * 100) : 0;
+      const dPct = prev ? Math.round((dropped / prev) * 100) : 0;
+      return `<div class="fstep">
+        <div class="flabel"><strong>${st.minPct}%</strong> ${st.label}</div>
+        <div class="fbar"><i style="width:${rPct}%"></i></div>
+        <div class="fmeta">${reached} of ${n} (${rPct}%)${idx > 0 && dropped > 0 ? `<span class="fdrop">−${dropped} dropped (${dPct}%)</span>` : ''}</div>
+      </div>`;
+    }).join('');
+
+    // Aggregate "what was hardest to complete" friction signals.
+    const dropCounts = new Map();
+    let totalBacks = 0; let totalDead = 0; let totalSwitches = 0; let stoppedEarly = 0;
+    const firstChoices = [];
+    for (const s of all) {
+      for (const v of s.test_order) {
+        const info = dropoffInfo(s, v);
+        if (!info.done) {
+          stoppedEarly++;
+          dropCounts.set(info.step, (dropCounts.get(info.step) || 0) + 1);
+        }
+        const evs = s.events.filter((e) => e.variant === v);
+        totalBacks += evs.filter((e) => e.type === 'back_navigation').length;
+        totalDead += evs.filter((e) => e.type === 'unavailable_link' || (e.type === 'click' && e.data?.miss)).length;
+        const cats = evs.filter((e) => e.type === 'category_selected');
+        cats.forEach((c, i) => { if (i && c.data?.value !== cats[i - 1].data?.value) totalSwitches++; });
+        const startE = evs.find((e) => e.type === 'task_started');
+        const firstPick = evs.find((e) => ['category_selected', 'filter_changed', 'programme_selected'].includes(e.type));
+        if (startE && firstPick) firstChoices.push(Math.max(0, new Date(firstPick.ts) - new Date(startE.ts)));
+      }
+    }
+    const hardItems = [];
+    const topDrop = [...dropCounts].sort((a, b) => b[1] - a[1]);
+    topDrop.forEach(([step, cnt]) => hardItems.push({ text: `Stopped / dropped off at “${step}”`, count: cnt, sev: 'high' }));
+    if (totalBacks > 0) hardItems.push({ text: `Backtracked to an earlier screen (${totalBacks} total back navigations)`, count: totalBacks, sev: 'mid' });
+    if (totalSwitches > 0) hardItems.push({ text: `Changed subject/level choice after first pick (${totalSwitches} switches)`, count: totalSwitches, sev: 'mid' });
+    if (totalDead > 0) hardItems.push({ text: `Clicked dead/unavailable links or empty areas (${totalDead} clicks)`, count: totalDead, sev: 'mid' });
+    if (firstChoices.length) {
+      const avgFirst = firstChoices.reduce((a, b) => a + b, 0) / firstChoices.length;
+      if (avgFirst > 4000) hardItems.push({ text: `Slow first choice — took ${dur(avgFirst)} on average before picking a category`, count: firstChoices.length, sev: 'low' });
+    }
+    el.innerHTML = `<h2>Drop-off funnel &amp; hardest steps</h2>
+      <p class="hint">Shows exactly where participants stopped and what slowed them down or blocked completion.</p>
+      <div class="funnel">${funnelRows}</div>
+      ${biggestDrop.dropped > 0 ? `<p class="notice"><strong>Biggest drop-off step:</strong> reaching “${esc(biggestDrop.label)}” (${biggestDrop.dropped} participant${biggestDrop.dropped === 1 ? '' : 's'} dropped here).</p>` : (n ? '<p class="notice"><strong>No drop-offs yet:</strong> every participant reached 100% completion.</p>' : '')}
+      <div class="hard-box"><h3>What was hardest to complete</h3>
+      ${hardItems.length ? `<ul class="hard-list">${hardItems.map((h) => `<li class="sev-${h.sev}"><span>${esc(h.text)}</span><strong>${h.count}</strong></li>`).join('')}</ul>` : '<p class="hint">No friction signals or drop-offs recorded yet.</p>'}</div>`;
   }
 
   /* ---------- A. summary ---------- */
@@ -90,7 +170,7 @@
       ${f('Participants', s.participants, `${s.sessions} session${s.sessions === 1 ? '' : 's'}`)}
       ${f('Completed sessions', s.completed, `${fullCount} reached 100% journey`)}
       ${f('Incomplete sessions', s.incomplete, 'kept and shown separately')}
-      ${f('Journey completion', avgJourney === null ? '–' : `${avgJourney}%`, '100% when Apply now is clicked')}
+      ${f('Journey completion', avgJourney === null ? '–' : `${avgJourney}%`, '100% when Apply / Submit enquiry clicked')}
       ${f('Task completion', pct(s.completion.value), `${s.completion.count} of ${s.completion.n} marked tasks`)}</dl>
       <p class="notice">These are internal test sessions. They show how these participants used the prototypes and do not represent all prospective students.${s.sessions ? ` Breakdown: ${s.orders.subject} Type 1 (subject-first), ${s.orders.level} Type 2 (level-first).` : ''}${s.unmarked ? ` <strong>${s.unmarked} finished task${s.unmarked === 1 ? ' has' : 's have'} no outcome yet</strong> and ${s.unmarked === 1 ? 'is' : 'are'} left out of completion rates. Mark ${s.unmarked === 1 ? 'it' : 'them'} under Participants.` : ''}</p>`;
   }
@@ -148,7 +228,7 @@
       case 'section_opened': return `Opened the ${d.section} section`;
       case 'cta_clicked': return d.value === 'apply'
         ? `Application submitted (Apply now)${d.label ? ` — ${d.label}` : ''}${d.ref ? ` [${d.ref}]` : ''}`
-        : `Clicked Make an enquiry${d.label ? ` — ${d.label}` : ''}`;
+        : `Enquiry submitted (Submit enquiry)${d.label ? ` — ${d.label}` : ''}${d.ref ? ` [${d.ref}]` : ''}`;
       case 'back_navigation': return `Went back to the ${scr[d.to]} (${by[d.method]})`;
       case 'unavailable_link': return `Clicked “${d.label}” in the site menu, which is not part of the prototype`;
       case 'click': return d.miss ? `Clicked with no effect (${scr[d.screen]})` : `Click: ${d.element}`;
@@ -160,7 +240,8 @@
   const NAVTYPES = new Set(['category_selected', 'filter_changed', 'programme_selected', 'section_opened', 'back_navigation', 'task_restarted']);
 
   function appliedList(s) {
-    return s.events.filter((e) => e.type === 'cta_clicked' && e.data?.value === 'apply').map((e) => ({
+    return s.events.filter((e) => e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')).map((e) => ({
+      kind: e.data.value === 'enquire' ? 'Enquiry' : 'Application',
       programme_id: e.data.programme_id,
       label: e.data.label || data.study.programmes.find((p) => p.programme_id === e.data.programme_id)?.official_name || e.data.programme_id || 'Programme',
       ref: e.data.ref || null,
@@ -176,20 +257,36 @@
     const s = list.find((x) => x.session_id === ui.person);
     if (!s.test_order.includes(ui.rVariant)) ui.rVariant = s.test_order[0];
     const wasOpen = $('#people details')?.open;
-    const status = s.status === 'completed' ? 'Completed' : s.left_at ? 'Stopped early' : 'Incomplete';
+    const primaryV = s.test_order[0];
+    const drop = dropoffInfo(s, primaryV);
+    const status = drop.done ? `Completed — ${drop.type}` : drop.type;
     const next = s.test_order.find((v) => s.variants[v].status !== 'completed');
     const apps = appliedList(s);
     const jPct = sessionJourneyPct(s);
     const appsHtml = apps.length
-      ? apps.map((a) => `<span class="badge-ok">✓ ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''} · ${V[a.variant]}</span>`).join('')
+      ? apps.map((a) => `<span class="badge-ok">✓ ${a.kind}: ${esc(a.label)}${a.ref ? ` (${esc(a.ref)})` : ''} · ${V[a.variant]}</span>`).join('')
       : '<span class="hint">None</span>';
+    const evsP = s.events.filter((e) => e.variant === primaryV);
+    const backsP = evsP.filter((e) => e.type === 'back_navigation').length;
+    const deadP = evsP.filter((e) => e.type === 'unavailable_link' || (e.type === 'click' && e.data?.miss)).length;
+    const friction = [];
+    if (!drop.done) friction.push(`Stopped at ${drop.step}`);
+    if (backsP) friction.push(`${backsP} backtrack${backsP === 1 ? '' : 's'}`);
+    if (deadP) friction.push(`${deadP} dead/missed click${deadP === 1 ? '' : 's'}`);
+    const frictionHtml = friction.length ? friction.map((f) => `<span class="flag">${esc(f)}</span>`).join('') : '<span class="hint">Smooth journey (no friction detected)</span>';
     $('#people').innerHTML = `<h2>Participants</h2>
-      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => { const p = sessionJourneyPct(x); return `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.participant_id ? ` (${esc(x.participant_id)})` : ''}, ${when(x.created_at)} — ${p}%${p === 100 ? ' completed' : ''}</option>`; }).join('')}</select></div>
+      <div class="controls"><div class="field"><label for="who">Participant</label><select id="who">${list.map((x) => { const p = sessionJourneyPct(x); return `<option value="${esc(x.session_id)}">${esc(x.participant_name)}${x.desired_course ? ` — ${esc(x.desired_course)}` : ''}, ${when(x.created_at)} — ${p}%${p === 100 ? ' completed' : ''}</option>`; }).join('')}</select></div>
         ${next ? `<a class="btn" target="_blank" rel="noopener" href="${PAGE[next]}?session=${encodeURIComponent(s.session_id)}">Resume this session</a>` : ''}<button class="btn danger" id="del-one">Delete this session</button><span id="one-status" role="status"></span></div>
-      <dl class="facts"><div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div><div><dt>Status</dt><dd>${status}</dd></div><div><dt>Prototype</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div><div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
+      <dl class="facts">
+        <div><dt>Session ID</dt><dd>${esc(s.session_id)}</dd></div>
+        <div><dt>Desired course</dt><dd>${s.desired_course ? esc(s.desired_course) : '<span class="hint">Not entered</span>'}</dd></div>
+        <div><dt>Status</dt><dd>${esc(status)}</dd></div>
+        <div><dt>Prototype</dt><dd>${s.test_order.map((v) => V[v]).join(', then ')}</dd></div>
+        <div><dt>Started</dt><dd>${when(s.created_at)}</dd></div>
         <div><dt>Journey completed</dt><dd><div class="jpct"><span class="jbar"><i style="width:${jPct}%"></i></span><strong class="${jPct === 100 ? 'pct-done' : ''}">${jPct}%</strong></div></dd></div>
-        ${s.test_order.map((v) => `<div><dt>Confidence, ${V[v].toLowerCase()}</dt><dd>${s.variants[v].confidence ? `${s.variants[v].confidence} of 5` : 'Not rated'}</dd></div>`).join('')}
-        <div><dt>Applications submitted</dt><dd>${appsHtml}</dd></div></dl>
+        <div><dt>Drop-off step</dt><dd>${drop.done ? '<span class="badge-ok">None (100%)</span>' : `<span class="flag">${esc(drop.step)}</span>`}</dd></div>
+        <div><dt>Applications / Enquiries</dt><dd>${appsHtml}</dd></div>
+        <div><dt>Hardest / friction points</dt><dd>${frictionHtml}</dd></div></dl>
       ${s.test_order.map((v) => person(s, v)).join('')}
       <section class="replay" id="person-replay"></section>
       <details ${wasOpen ? 'open' : ''}><summary>Interaction timeline (${s.events.filter(readable).length} events)</summary>${timeline(s)}</details>`;
@@ -278,8 +375,8 @@
         const xn = Math.round(((Number(e.data.cell[0]) + 0.5) / 24) * 1000);
         const y = Math.round((Number(e.data.cell[1]) + 0.5) * 40);
         clicks.push({ t: rel, xn, y, screen: e.data.screen || 'start', element: e.data.element || '' });
-      } else if (e.type === 'cta_clicked' && e.data?.value === 'apply') {
-        banners.push({ t: rel, text: `Application submitted: ${e.data.label || 'Programme'}` });
+      } else if (e.type === 'cta_clicked' && (e.data?.value === 'apply' || e.data?.value === 'enquire')) {
+        banners.push({ t: rel, text: `${e.data.value === 'enquire' ? 'Enquiry' : 'Application'} submitted: ${e.data.label || 'Programme'}` });
       }
     }
     path.sort((a, b) => a.t - b.t);
@@ -390,7 +487,7 @@
     ctx.fillStyle = '#faf9f7'; ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#162a5b'; ctx.fillRect(0, 0, W, 56);
     ctx.fillStyle = '#fff'; ctx.font = '600 18px system-ui, sans-serif';
-    ctx.fillText(`Crescent University · ${V[variant]} · ${screenName(screen)}`, 24, 34);
+    ctx.fillText(`University Portal · ${V[variant]} · ${screenName(screen)}`, 24, 34);
     ctx.fillStyle = '#cdd6ec'; ctx.font = '400 14px system-ui, sans-serif';
     ctx.fillText(title, W - Math.min(480, ctx.measureText(title).width + 24), 33);
     // Faint layout wireframe matching the prototype page.

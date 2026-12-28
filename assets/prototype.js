@@ -7,9 +7,9 @@
   const VARIANT = document.body.dataset.variant;
   const FLOWS = {
     subject: { page: 'subject-first.html', label: 'Subject-first', first: 'subject', then: 'level', list: 'subjects', thenList: 'levels',
-      heading: 'What would you like to study?', lead: 'Explore programmes at Crescent University based on your interests.', back: 'All subjects', filter: 'Filter by level' },
+      heading: 'What would you like to study?', lead: 'Explore programmes based on your interests.', back: 'All subjects', filter: 'Filter by level' },
     level: { page: 'level-first.html', label: 'Level-first', first: 'level', then: 'subject', list: 'levels', thenList: 'subjects',
-      heading: 'What level of study are you looking for?', lead: 'Choose your academic level to discover programmes at Crescent University.', back: 'All levels', filter: 'Filter by subject' }
+      heading: 'What level of study are you looking for?', lead: 'Choose your academic level to discover programmes.', back: 'All levels', filter: 'Filter by subject' }
   };
   const FLOW = FLOWS[VARIANT];
   const OTHER = VARIANT === 'subject' ? 'level' : 'subject';
@@ -34,7 +34,7 @@
   }
   function screen(html, title) {
     app.innerHTML = html;
-    document.title = `${title} – Crescent University (research prototype)`;
+    document.title = `${title} – University Portal`;
     window.scrollTo(0, 0);
     const h = $('h1');
     if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
@@ -42,7 +42,7 @@
   const clock = (msTotal) => { const s = Math.round(msTotal / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
   /* ================= registration ================= */
-  const studyTop = () => `<header class="study-top"><div class="wrap"><span class="wordmark">Crescent University</span></div></header>`;
+  const studyTop = () => `<header class="study-top"><div class="wrap"><span class="wordmark">University Portal</span></div></header>`;
 
   async function registration(message = '') {
     session = null;
@@ -56,27 +56,28 @@
     }
     const typeLabel = VARIANT === 'subject' ? 'Type 1 — Subject-first' : 'Type 2 — Level-first';
     const typeIntro = VARIANT === 'subject'
-      ? 'Start by choosing a subject area, narrow down the programmes, open the one you want, and click Apply now to complete your journey.'
-      : 'Start by choosing a degree level (UG, PG, or Ph.D.), narrow down the programmes, open the one you want, and click Apply now to complete your journey.';
+      ? 'Start by choosing a subject area, narrow down the programmes, open the one you want, and click Apply now or Submit enquiry to finish.'
+      : 'Start by choosing a degree level (UG, PG, or Ph.D.), narrow down the programmes, open the one you want, and click Apply now or Submit enquiry to finish.';
     screen(`${studyTop()}
       <main class="wrap study">
         <div class="stack">
           <p class="step">${typeLabel}</p>
-          <h1>Finding a programme: a short usability test</h1>
+          <h1>Find your programme: a short usability test</h1>
           <p class="lead">${typeIntro}</p>
-          <p>This takes about 1–2 minutes. We are testing the website design, not you — feel free to think aloud as you explore. Once you click <strong>Apply now</strong>, your journey is 100% completed.</p>
+          <p>Enter your name and the course you want to study to begin immediately. We are testing the website design, not you — you can stop at any time.</p>
           ${message ? `<p role="status"><strong>${esc(message)}</strong></p>` : ''}
           ${saved ? `<section class="resume" aria-labelledby="resume-h"><h2 id="resume-h">Unfinished session</h2>
             <p>${esc(saved.participant_name)} has a session that was not finished. Everything recorded so far is saved.</p>
             <div class="row"><button class="btn primary" data-act="resume">Resume this session</button><button class="btn" data-act="forget">Start someone new</button></div></section>` : ''}
         </div>
         <form class="form" novalidate>
-          <h2>Register a participant</h2>
+          <h2>Start the test</h2>
           <div class="field"><label for="name">Participant name</label><input type="text" id="name" maxlength="80" autocomplete="off" required aria-describedby="name-e"><p class="error" id="name-e" hidden></p></div>
+          <div class="field"><label for="course">What course do you want to study?</label><input type="text" id="course" maxlength="160" autocomplete="off" required placeholder="e.g., B.Tech Computer Science, MBA, BCA…" aria-describedby="course-e"><p class="error" id="course-e" hidden></p></div>
           <div class="field"><label for="pid">Participant ID <span class="hint">(optional)</span></label><input type="text" id="pid" maxlength="40" autocomplete="off"></div>
           <div class="consent"><h3>What is recorded</h3>
-            <p>This prototype records your interactions, selections, navigation paths and task completion, with your name, for internal UX research.</p>
-            <ul><li>It includes where you click, how long you hover over the main choices, and your mouse movement for heatmap and replay review.</li><li>It does not record what you type, your clipboard, or anything outside this page.</li><li>You can ask the researcher to delete your session.</li></ul>
+            <p>This prototype records your interactions, selections, navigation paths and completion progress, with your name and desired course, for UX research.</p>
+            <ul><li>It includes where you click, how long you hover over choices, and your mouse movement for heatmap and replay review.</li><li>It does not record passwords, your clipboard, or anything outside this page.</li><li>You can stop at any time using “Stop test” in the header.</li></ul>
             <label class="choice"><input type="checkbox" id="consent" aria-describedby="consent-e"><span>I agree to take part and to this being recorded.</span></label>
             <p class="error" id="consent-e" hidden></p></div>
           <p class="error" id="form-e" role="alert" hidden></p>
@@ -94,15 +95,17 @@
     }
     form.onsubmit = async (ev) => {
       ev.preventDefault();
-      const name = $('#name'); const consent = $('#consent'); const submit = $('[type=submit]');
+      const name = $('#name'); const course = $('#course'); const consent = $('#consent'); const submit = $('[type=submit]');
       problem('#name-e', name, name.value.trim() ? '' : 'Enter the participant’s name.');
+      problem('#course-e', course, course.value.trim() ? '' : 'Enter the course you want to study.');
       problem('#consent-e', consent, consent.checked ? '' : 'Tick the box to agree before starting.');
       problem('#form-e', null, '');
       if (!name.value.trim()) return name.focus();
+      if (!course.value.trim()) return course.focus();
       if (!consent.checked) return consent.focus();
       submit.disabled = true;
       try {
-        const s = await api('/api/sessions', { method: 'POST', body: { request_id: requestId, participant_name: name.value, participant_id: $('#pid').value, first: VARIANT, single: true, consent: true } });
+        const s = await api('/api/sessions', { method: 'POST', body: { request_id: requestId, participant_name: name.value, desired_course: course.value, participant_id: $('#pid').value, first: VARIANT, single: true, consent: true } });
         store.set(ACTIVE, s.session_id);
         await begin(s, false);
       } catch (e) {
@@ -137,9 +140,10 @@
     const i = study.tasks.findIndex((t) => mine.tasks[t.id].status !== 'done');
     if (i >= 0) {
       const task = study.tasks[i];
-      return mine.tasks[task.id].status === 'awaiting_outcome' ? outcome(task, i) : intro(task, i);
+      // Go straight into the portal — no intermediate "Task 1 of 4" screen.
+      return startTask(task, 0);
     }
-    return mine.confidence === null ? confidence() : complete();
+    return thanks();
   }
 
   function intro(task, i) {
@@ -155,18 +159,42 @@
   function startTask(task, i) {
     const rec = session.variants[VARIANT].tasks[task.id];
     rec.attempts += 1; rec.status = 'in_progress';
-    run = { task, i, token: Tracker.uid(), depth: 0, grid: new Map(), path: [], startedAt: performance.now() };
+    run = { task, i, token: Tracker.uid(), depth: 0, grid: new Map(), path: [], startedAt: performance.now(), maxStep: 20 };
     Tracker.setContext({ variant: VARIANT, task: task.id, attempt: rec.attempts });
-    track('task_started', { index: i + 1 });
-    screen(`<section class="strip" aria-label="Your task"><div class="wrap"><p><strong>Task ${i + 1} of ${study.tasks.length}</strong>${esc(task.text)}</p>
-        <div class="row"><button class="btn primary" data-act="done">I’m finished</button><button class="btn" data-act="giveup">I can’t find it</button><button class="btn" data-act="restart">Restart</button></div></div></section>
-      <p class="unsaved" id="unsaved" role="status" ${Tracker.isFailing() ? '' : 'hidden'}>Connection lost. Your answers are kept on this device and will be saved when it returns.</p>
-      <div id="site"></div>`, `Task ${i + 1}`);
-    $('[data-act=done]').onclick = () => finishTask('finished');
-    $('[data-act=giveup]').onclick = () => finishTask('gave_up');
-    $('[data-act=restart]').onclick = () => { track('task_restarted', { from: view.screen }); open(initialView(), { replace: false }); };
+    track('task_started', { index: 1, desired_course: session.desired_course || null });
+    screen(`<p class="unsaved" id="unsaved" role="status" ${Tracker.isFailing() ? '' : 'hidden'}>Connection lost. Your answers are kept on this device and will be saved when it returns.</p>
+      <div id="site"></div>`, FLOW.label);
     observe($('#site'));
     open(initialView(), { replace: true, initial: true });
+  }
+  function stepPct() {
+    if (!view) return run?.maxStep || 20;
+    const cur = view.screen === 'detail' ? 80 : view.screen === 'results' ? 60 : 20;
+    if (run) run.maxStep = Math.max(run.maxStep || 20, cur);
+    return run?.maxStep || cur;
+  }
+  function dropoffLabel(sc) {
+    return sc === 'detail' ? 'Programme page' : sc === 'results' ? 'Programme list' : 'Starting page';
+  }
+  function stopMidway() {
+    const pct = stepPct();
+    const sc = view?.screen || 'start';
+    const dest = destination();
+    const labelText = `Stopped at ${dropoffLabel(sc)}${dest?.label ? ` (${dest.label})` : ''}`;
+    flushGrid();
+    flushPath();
+    endHover();
+    track('session_left', { screen: sc, dropoff_step: dropoffLabel(sc), journey_pct: pct, destination: dest });
+    if (run) {
+      track('task_finished', { how: 'stopped', destination: dest, journey_pct: pct, dropoff_step: dropoffLabel(sc) });
+      track('task_outcome', { outcome: 'fail', independent: 'no', note: labelText });
+      session.variants[VARIANT].tasks[run.task.id].status = 'done';
+      run = null; view = null;
+    }
+    Tracker.setContext({ variant: VARIANT, task: null, attempt: null });
+    track('variant_completed', { how: 'stopped', journey_pct: pct, dropoff_step: dropoffLabel(sc) });
+    app.innerHTML = '<p class="loading" role="status">Saving…</p>';
+    flush().finally(() => thanks({ stopped: true, pct, step: dropoffLabel(sc), destLabel: dest?.label || '' }));
   }
   function initialView() {
     const p = run?.task.start_programme && byId(run.task.start_programme);
@@ -253,22 +281,40 @@
       `<div><button class="btn primary" data-act="next">Continue to the other version</button></div>`, [VARIANT]);
     $('[data-act=next]').onclick = () => goTo(OTHER, session.session_id);
   }
-  function thanks(appliedInfo = null) {
+  function thanks(info = null) {
     store.set(ACTIVE, null);
-    if (appliedInfo) {
-      const { prog, ref } = appliedInfo;
+    if (info && info.stopped) {
+      screen(`${studyTop()}<main class="narrow">
+        <div class="done-card stopped">
+          <p class="step">Test completed — stopped early</p>
+          <h1>Thank you for your feedback</h1>
+          <p class="lead">You stopped at <strong>${esc(info.step)}</strong>. Everything you explored has been recorded.</p>
+          <div class="jbar-wrap" aria-label="Journey completion: ${info.pct}%"><div class="jbar"><span class="warn" style="width:${info.pct}%"></span></div><strong>${info.pct}%</strong></div>
+          <p class="hint">Your drop-off step and mouse movement replay have been saved to the results portal.</p>
+          <div class="row"><a class="btn primary" href="${FLOW.page}">Start a new session</a></div>
+        </div>
+      </main>`, `Stopped – ${info.pct}% completed`);
+      return;
+    }
+    if (info) {
+      const { prog, ref, mode } = info;
+      const isEnq = mode === 'enquire';
+      const title = isEnq ? 'Enquiry submitted' : 'Application submitted';
+      const body = isEnq
+        ? `Your enquiry for <strong>${esc(prog.official_name)}</strong> has been submitted successfully.`
+        : `Your application for <strong>${esc(prog.official_name)}</strong> has been submitted successfully.`;
       screen(`${studyTop()}<main class="narrow">
         <div class="done-card">
           <div class="ok-badge" aria-hidden="true">✓</div>
           <p class="step">Journey 100% completed</p>
-          <h1>Application submitted</h1>
-          <p class="lead">Your application for <strong>${esc(prog.official_name)}</strong> has been submitted successfully.</p>
+          <h1>${title}</h1>
+          <p class="lead">${body}</p>
           <p class="modal-ref">Confirmation ID: <code>${esc(ref)}</code></p>
           <div class="jbar-wrap" aria-label="Journey completion: 100%"><div class="jbar"><span style="width:100%"></span></div><strong>100%</strong></div>
-          <p class="hint">This is a usability study prototype — no real university application was sent. Your session and mouse replay have been saved to the results dashboard.</p>
+          <p class="hint">This is a usability study prototype — no real submission was sent. Your session and mouse replay have been saved to the results portal.</p>
           <div class="row"><a class="btn primary" href="${FLOW.page}">Start a new session</a></div>
         </div>
-      </main>`, 'Application submitted – 100% completed');
+      </main>`, `${title} – 100% completed`);
       return;
     }
     const lastV = session.test_order[session.test_order.length - 1] || VARIANT;
@@ -325,9 +371,10 @@
   const NAV = ['About Us', 'Admissions', 'Departments', 'Research'];
   function draw(moveFocus) {
     const site = $('#site');
-    site.innerHTML = `<header class="site-top" data-zone="header"><div class="wrap"><button class="wordmark" data-el="home">Crescent University</button><nav aria-label="Main">${NAV.map((n) => `<button data-el="nav:${n}">${n}</button>`).join('')}</nav></div></header>
+    site.innerHTML = `<header class="site-top" data-zone="header"><div class="wrap"><button class="wordmark" data-el="home">University Portal</button><nav aria-label="Main">${NAV.map((n) => `<button data-el="nav:${n}">${n}</button>`).join('')}${run ? '<button class="stop-link" data-el="stop">Stop test</button>' : ''}</nav></div></header>
       <main class="site-main" data-zone="main"><div class="wrap">${{ start: drawStart, results: drawResults, detail: drawDetail }[view.screen]()}</div></main>
-      <footer class="site-foot" data-zone="footer"><div class="wrap">Research prototype. Not the official Crescent University website.</div></footer>`;
+      <footer class="site-foot" data-zone="footer"><div class="wrap">Research prototype — programme discovery portal.</div></footer>`;
+    if (run) stepPct();
     if (view.screen === 'results') track('results_viewed', { [FLOW.first]: view.primary, [FLOW.then]: view.filter === 'all' ? null : view.filter, count: matching(view).length });
     if (moveFocus) { const h = $('h1', site); h.tabIndex = -1; h.focus({ preventScroll: true }); window.scrollTo(0, 0); }
   }
@@ -358,8 +405,8 @@
           ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`
           : `<p>${esc(p.eligibility_summary)}</p>${shared ? `<p class="hint">These requirements apply to ${esc(shared)}.</p>` : ''}${p.eligibility_basis === 'not_verified' ? '<p class="hint">Eligibility for this programme has not been verified for this prototype.</p>' : ''}`}</div></article>
         <aside class="next" aria-labelledby="next-h"><h2 id="next-h">Interested in this programme?</h2>${applied.has(p.programme_id)
-          ? `<div class="applied-box" role="status"><strong>Application submitted</strong><p>Confirmation ID: <code>${esc(applied.get(p.programme_id))}</code></p><p class="hint">Your application for ${esc(p.official_name)} has been submitted. (Usability test prototype — no real application was sent.)</p></div>`
-          : `<button class="btn primary" data-el="cta:apply">Apply now</button>`}<button class="btn" data-el="cta:enquire">Make an enquiry</button></aside></div>`;
+          ? `<div class="applied-box" role="status"><strong>Submitted</strong><p>Confirmation ID: <code>${esc(applied.get(p.programme_id))}</code></p></div>`
+          : `<button class="btn primary" data-el="cta:apply">Apply now</button><button class="btn" data-el="cta:enquire">Submit enquiry</button>`}</aside></div>`;
   }
 
   function showAppliedModal(prog, ref) {
@@ -415,29 +462,28 @@
       track('back_navigation', { from: view.screen, to: 'start', method: 'home' });
       open({ screen: 'start' });
     } else if (kind === 'nav') { track('unavailable_link', { label: value, screen: view.screen }); toast(`${value} is not part of this prototype.`); }
+    else if (kind === 'stop') { stopMidway(); }
     else if (kind === 'cta') {
-      if (value === 'apply') {
-        const prog = byId(view.programme);
-        const ref = applied.get(view.programme) || `APP-${Tracker.uid().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
-        applied.set(view.programme, ref);
-        track('cta_clicked', { value, submitted: true, journey_pct: 100, ref, programme_id: view.programme, label: prog.official_name });
-        if (run) {
-          flushGrid();
-          flushPath();
-          endHover();
-          track('task_finished', { how: 'applied', destination: destination() });
-          track('task_outcome', { outcome: 'success', independent: 'yes', note: `Applied for ${prog.official_name} (${ref})` });
-          session.variants[VARIANT].tasks[run.task.id].status = 'done';
-          run = null; view = null;
-        }
-        Tracker.setContext({ variant: VARIANT, task: null, attempt: null });
-        track('variant_completed', { how: 'applied', journey_pct: 100, programme_id: prog.programme_id });
-        app.innerHTML = '<p class="loading" role="status">Submitting application…</p>';
-        flush().finally(() => thanks({ prog, ref }));
-      } else {
-        track('cta_clicked', { value, programme_id: view.programme, label: byId(view.programme).official_name });
-        toast('This is a research prototype. No enquiry has been sent.');
+      const prog = byId(view.programme);
+      const isApply = value === 'apply';
+      const prefix = isApply ? 'APP' : 'ENQ';
+      const how = isApply ? 'applied' : 'enquired';
+      const ref = applied.get(view.programme) || `${prefix}-${Tracker.uid().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+      applied.set(view.programme, ref);
+      track('cta_clicked', { value, submitted: true, journey_pct: 100, ref, programme_id: view.programme, label: prog.official_name });
+      if (run) {
+        flushGrid();
+        flushPath();
+        endHover();
+        track('task_finished', { how, destination: destination(), journey_pct: 100 });
+        track('task_outcome', { outcome: 'success', independent: 'yes', note: `${isApply ? 'Applied' : 'Submitted enquiry'} for ${prog.official_name} (${ref})` });
+        session.variants[VARIANT].tasks[run.task.id].status = 'done';
+        run = null; view = null;
       }
+      Tracker.setContext({ variant: VARIANT, task: null, attempt: null });
+      track('variant_completed', { how, journey_pct: 100, programme_id: prog.programme_id });
+      app.innerHTML = `<p class="loading" role="status">${isApply ? 'Submitting application' : 'Submitting enquiry'}…</p>`;
+      flush().finally(() => thanks({ prog, ref, mode: value }));
     }
   }
 
